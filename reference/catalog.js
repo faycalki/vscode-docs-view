@@ -261,27 +261,61 @@ class Catalog {
   // The guide collections that belong to the library of an entry, such as the PyTorch docs and tutorials.
   guidePacks(e) {
     const library = e.pack.library || e.name.split('.', 1)[0];
-    return e.topic ? [] : this.packs.filter(p => p.kind === 'guides' && p.library === library);
+    return e.topic ? [] : this.packs.filter(p => p.kind === 'guides' && (p.library === library || p.library === e.pack.id));
+  }
+  ancestorsOf(e) {
+    const bases = new Set();
+    for (let next = this.basesOf(e); next.length && bases.size < 12; next = next.flatMap(b => this.basesOf(b))) {
+      for (const base of next) if (base !== e) bases.add(base);
+    }
+    return [...bases];
+  }
+  inheritedNames(e) {
+    const owner = this.names.get(this.parentOf(e));
+    return owner?.kind === 'class' ? this.ancestorsOf(owner).map(b => b.name + '.' + e.leaf) : [];
   }
   // Hand-written API text and the guides that explain a symbol, from the project's own documentation.
   async related(name) {
     const e = this.names.get(name);
-    const found = {official: '', guides: []};
+    const found = {official: '', guides: [], inherited: [], published: false};
     if (!e || e.guide) return found;
+    // The websites of these libraries are made from their docstrings.
+    found.published = /^(?:numpy|pandas|scipy|sklearn|matplotlib|seaborn)$/.test(e.pack.id);
     for (const pack of this.guidePacks(e)) {
       if (!this.links.has(pack.id)) {
         this.links.set(pack.id, unzipJSON(path.join(pack.root, pack.id + '.links.gz'))
           .catch(err => { this.links.delete(pack.id); throw err; }));
       }
-      const {mentions, details} = await this.links.get(pack.id);
-      if (Object.hasOwn(details, name)) found.official ||= await this.text(pack, details[name]);
+      const {mentions, details, published = [], calls = {}} = await this.links.get(pack.id);
+      pack.published ||= new Set(published);
+      // A website that documents a class or module also shows its members.
+      found.published ||= pack.published.has('*') || pack.published.has(name) || pack.published.has(this.parentOf(e));
+      // Websites describe an inherited member once, under the class that defines it.
+      const source = [name, ...this.inheritedNames(e)].find(n => Object.hasOwn(details, n));
+      if (source) {
+        found.official ||= await this.text(pack, details[source]);
+        found.calls ||= calls[source];
+      }
       const pages = this.pages(pack);
       if (Object.hasOwn(mentions, name)) found.guides.push(...mentions[name].map(n => pages.get(n)).filter(Boolean));
     }
     // The page about a module usually carries its name.
-    const same = this.names.get(e.pack.id + ':' + name) || this.names.get(name.replace('.', ':')) ||
-      this.names.get(name.replace('.', ':').replace(/\./g, '/'));
-    if (same) found.guides = [same, ...found.guides.filter(g => g !== same)];
+    let same = this.names.get(e.pack.id + ':' + name) || this.names.get(name.replace('.', ':')) ||
+      this.names.get(name.replace('.', ':').replace(/\./g, '/')) ||
+      (e.kind === 'module' && this.names.get(name.replace('.', ':API/').replace(/\./g, '/')));
+    same ||= e.kind === 'module' && this.guidePacks(e).flatMap(p => [...this.pages(p).values()])
+      .find(g => g.title === name || (g.title.startsWith(name + ' ') && /\bmodule\b/.test(g.title)));
+    if (same?.guide) found.guides = [same, ...found.guides.filter(g => g !== same)];
+    // A module's own page on the website replaces its docstring.
+    const home = e.kind === 'module' && (same || (name === e.pack.id && this.names.get(name + ':')));
+    if (home?.guide && home.doc >= 0 && !found.official) {
+      found.official = await this.body(home.name);
+      found.home = home;
+    }
+    // Subclasses often leave the arguments of their base class out.
+    if (e.kind === 'class') {
+      found.inherited = await Promise.all(this.ancestorsOf(e).map(async base => ({entry: base, body: await this.body(base.name)})));
+    }
     return found;
   }
   pages(pack) {

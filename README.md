@@ -37,7 +37,7 @@ model.fit(X, y)               # Click fit
 
 ## What is included
 
-The bundled catalog has 96,226 API entries from 45 libraries, and 4,926 pages of official guides, tutorials and hand-written API pages for the AI/ML ones.
+The bundled catalog has 96,226 API entries from 45 libraries, and 5,310 pages of official guides, tutorials and hand-written API pages for Python and the AI/ML ones.
 
 | Area | Libraries |
 | --- | --- |
@@ -55,7 +55,17 @@ Guides come from each project's own documentation source at the bundled version.
 - On a function or class, read **Guides and tutorials** for the pages that explain or use it.
 - On a library such as `torch`, open **PyTorch documentation** or **PyTorch Tutorials** and browse by section.
 
-Functions and classes named in a guide or a docstring are links. Formulas are drawn as math in VS Code 1.82 or later. spaCy, CatBoost and Pillow document much of their API outside the code, so their pages show that text first and the docstring below it. The text, code and formulas work offline. Pictures in guides load from the project's GitHub repository.
+Functions and classes named in a guide or a docstring are links. Formulas are drawn as math in VS Code 1.82 or later. The text, code and formulas work offline. Pictures in guides load from the project's GitHub repository.
+
+The official text always comes first. The line under the tabs says where a page comes from:
+
+| Label | Source |
+| --- | --- |
+| Official documentation | Text written for the project's website, such as docs.python.org, spaCy, CatBoost, Pillow and the PyTorch module pages. It replaces the docstring. If the website leaves an argument out, a folded section shows what the docstring says about it. |
+| Official API reference | The website builds this page from the docstring, so the two are the same. |
+| Built-in documentation | The website does not cover this name. The page shows the docstring from the package. |
+
+Every page keeps the same reading aids. Click an argument in your code or in the signature to highlight and open its description. Buttons jump to the parameters, return value and examples where a page has them.
 
 NumPy, pandas, SciPy, scikit-learn, Matplotlib and seaborn have their API reference, whose docstrings are the text of their websites, without user guides. The guides leave out release notes, contributor pages and pages for other programming languages.
 

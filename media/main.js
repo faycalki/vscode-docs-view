@@ -50,14 +50,16 @@
   }
 
   function clearHighlight() {
-    main.querySelector('.ref-active-param')?.classList.remove('ref-active-param');
+    for (const kind of ['ref-active-param', 'ref-active-name'])
+      for (const element of main.querySelectorAll('.' + kind)) element.classList.remove(kind);
   }
 
   function reveal(element, focus) {
-    const section = element?.closest('details');
-    if (section) section.open = true;
-    element?.scrollIntoView({ block: 'nearest' });
-    if (focus) element?.focus({ preventScroll: true });
+    for (let section = element?.closest('details'); section; section = section.parentElement.closest('details')) section.open = true;
+    if (!element) return;
+    const { top, bottom } = element.getBoundingClientRect();
+    if (top < 60 || bottom > innerHeight) element.scrollIntoView({ block: bottom - top < innerHeight / 2 ? 'center' : 'start' });
+    if (focus) element.focus({ preventScroll: true });
   }
 
   function jumpToParameter(name, focus) {
@@ -65,18 +67,32 @@
     const row = [...main.querySelectorAll('.ref-definition')].find((el) =>
       el.dataset.params.split(' ').includes(name)
     );
+    // Not every argument has a description of its own. The signature and the text can still show it.
+    const named = [...main.querySelectorAll('[data-param], [data-param-mention], .ref-signature [data-param-jump]')].filter(
+      (el) => [el.dataset.param, el.dataset.paramMention, el.dataset.paramJump].includes(name)
+    );
+    for (const element of named) element.classList.add('ref-active-name');
     if (row) {
       row.classList.add('ref-active-param');
       reveal(row, focus);
+      return;
     }
+    // The paragraph that opens with the name usually explains it.
+    const mentions = named.filter((el) => el.dataset.paramMention).map((el) => ({ el, text: el.closest('p, li, .ref-prose') }));
+    const best = mentions.find(({ text }) => text?.textContent.trimStart().startsWith(name)) || mentions[0];
+    // A docstring can be one long block. Then only the name is highlighted.
+    const passage = best?.text?.textContent.length < 1500 ? best.text : best?.el;
+    if (passage !== best?.el) passage.classList.add('ref-active-param');
+    reveal(passage || named[0], false);
   }
 
   function jumpToHeading(anchor) {
     // Projects build the ids of their headings in slightly different ways.
     const plain = (id) => id.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
     const headings = [...main.querySelectorAll('[data-anchor]')];
-    (headings.find((el) => el.dataset.anchor === anchor) || headings.find((el) => plain(el.dataset.anchor) === plain(anchor)))
-      ?.scrollIntoView({ block: 'start' });
+    const heading = headings.find((el) => el.dataset.anchor === anchor) || headings.find((el) => plain(el.dataset.anchor) === plain(anchor));
+    reveal(heading, false);
+    heading?.scrollIntoView({ block: 'start' });
   }
 
   main.addEventListener('click', (event) => {

@@ -12,8 +12,10 @@ keep their current guides:
 """
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+import functools
 import gzip
 import html
+import importlib
 import json
 import os
 import posixpath
@@ -35,6 +37,8 @@ CHUNK = 16
 HF = "docs/source"
 # key: repository, tag (None for the default branch), {folder: section title}, further folders to fetch
 PROJECTS = {
+    "python": ("python/cpython", "v3.12.14", {"Doc/library": "", "Doc/tutorial": "Tutorial", "Doc/howto": "How to",
+                                                "Doc/reference": "Language reference"}),
     "torch": ("pytorch/pytorch", "v2.16.0", {"docs/source": ""}),
     "torch_tutorials": ("pytorch/tutorials", None, {"beginner_source": "Beginner", "intermediate_source": "Intermediate",
                                                   "advanced_source": "Advanced", "recipes_source": "Recipes",
@@ -59,7 +63,8 @@ PROJECTS = {
     "sentence_transformers": ("huggingface/sentence-transformers", "v6.3.0", {"docs": ""}),
     "tensorflow": ("tensorflow/docs", None, {"site/en/guide": "Guide", "site/en/tutorials": "Tutorials"}),
     "keras": ("keras-team/keras-io", None, {"guides/md": "Guides", "examples": "Examples",
-                                          "templates/getting_started": "Getting started"}),
+                                          "templates/getting_started": "Getting started", "templates/api": "API"},
+              ["scripts"]),
     "jax": ("jax-ml/jax", "jax-v0.12.1", {"docs": ""}),
     "flax": ("google/flax", "v0.12.12", {"docs_nnx": "NNX", "docs": "Linen"}),
     "optax": ("google-deepmind/optax", "v0.2.9", {"docs": "", "examples": "Examples"}),
@@ -142,7 +147,7 @@ class Project:
     def __init__(self, key, checkout, index, lua):
         repository, tag, folders, *_ = PROJECTS[key]
         self.key, self.checkout, self.index, self.lua = key, checkout, index, lua
-        self.root = key.partition("_tutorials")[0]
+        self.root = "builtins" if key == "python" else key.partition("_tutorials")[0]
         self.modules = {"torch": ["torch.nn", "torch.nn.functional", "torch.Tensor"], "tensorflow": ["keras"],
                         "torch_tutorials": ["torch.nn", "torch.nn.functional", "torch.utils.data"],
                         "lightning": ["lightning.pytorch", "lightning.pytorch.callbacks"], "jax": ["jax.numpy", "jax.lax"],
@@ -259,7 +264,8 @@ class Project:
 
 
 def plain(text):
-    text = re.sub(r"[:{][\w:]+[:}]`~?([^`<]+?)(?:\s*<[^>]*>)?`", r"\1", text)
+    text = re.sub(r" --- ", " \u2014 ", text)
+    text = re.sub(r"[:{][\w:]+[:}]`[~!]?([^`<]+?)(?:\s*<[^>]*>)?`", r"\1", text)
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
     text = re.sub(r"<[^>]+>|`+|\*\*|[\ue000-\ue009]", "", text)
     text = re.sub(r"(?<![\w*])\*(\w[^*\n]*?)\*(?!\w)", r"\1", text)
@@ -352,7 +358,7 @@ def quiet(text):
 def prepare(text, page):
     key = page.project.key
     if key == "keras":
-        return quiet(text)
+        return quiet(re.sub(r"^\{\{\w+\}\}\s*$", "", text, flags=re.M))
     if key == "cv2":
         return doxygen(text, page)
     if key == "catboost":
@@ -395,6 +401,33 @@ def catboost_symbol(page):
     return page.project.members.get(name) or page.project.members.get("utils_" + name)
 
 
+def with_training_parameters(text, project, pandoc):
+    """The website describes most constructor arguments of the CatBoost classes on pages of their own."""
+    signature = re.match(r"\s*```python\nclass \w+\((.*?)\n```", text, re.S)
+    if not signature:
+        return text
+    if not hasattr(project, "training"):
+        project.training = {}
+        for path in sorted(project.files):
+            if path.startswith("references/training-parameters/"):
+                page = gm.Page(project, path, project.files[path])
+                made = gm.markdown_blocks(prepare(project.texts[path], page), page, pandoc)
+                parts = re.split(r"^## `?-*([\w-]+)[^\n]*$", made, flags=re.M)
+                for name, body in zip([part.replace("-", "_") for part in parts[1::2]], parts[2::2]):
+                    aliases = re.search(r"^_Alias(?:es)?:?_:?(.*)$", body, re.M)
+                    for known in [name, *(re.findall(r"`(\w+)`", aliases[1]) if aliases else [])]:
+                        project.training.setdefault(known, (name, body))
+    documented = set(re.findall(r"^### (\w+)", text, re.M))
+    added = {}
+    for name in re.findall(r"^\s*(\w+)=", signature[1], re.M):
+        if name not in documented and name in project.training:
+            added.setdefault(*project.training[name])
+    extra = "".join(f"### {name}\n{re.sub(r'^Command-line:.*$', '', body, flags=re.M)}\n" for name, body in added.items())
+    if re.search(r"^## Parameters", text, re.M):
+        return re.sub(r"(^## Parameters.*?)(?=^## |\Z)", lambda m: m[1] + "\n" + extra, text, count=1, flags=re.S | re.M)
+    return text + "\n\n## Parameters\n" + extra
+
+
 def convert(project, path):
     page = gm.Page(project, path, project.files[path])
     text = project.texts[path]
@@ -423,25 +456,25 @@ def convert(project, path):
     for name, (call, body) in page.details.items():
         body = gm.from_rst(body, page, pandoc) if project.is_rst(path) or not project.key == "spacy" else \
             gm.markdown_blocks(body, page, pandoc)
-        details[name] = body.strip()
+        details[name] = gm.structure(body)
     if project.key == "catboost" and "python-reference" in path:
         found = catboost_symbol(page)
         if found:
             page.mention(found, 4)
-            details[found] = made
+            details[found] = gm.structure(with_training_parameters(made, project, pandoc))
     prose = re.sub(r"```.*?```|<[^>]+>|^[#>*|\-].*$", " ", made, flags=re.S | re.M)
     first = next((plain(part) for part in prose.split("\n\n") if len(plain(part)) > 40
                   and not re.match(r"\W*(?:Authors?|Date|Click|Note|View|Created|Last|Copyright|Licensed)\b", plain(part))), "")
-    return path, made, first[:210], page.mentions, details
+    return path, made, first[:210], page.mentions, details, sorted(page.published), page.calls
 
 
 def split_operators(page):
     """The ONNX operator reference is one page of over a megabyte. Give each operator its own."""
-    path, body, summary, mentions, details = page
+    path, body, *_ = page
     parts = re.split(r"^### (?:<a [^>]*>|</a>|<sub>.*?</sub>|\s)*\*\*(?:<a [^>]*>)*([\w.]+).*$", body, flags=re.M)
     if len(parts) < 20:
         return [page]
-    return [(f"{path}/{parts[n]}", parts[n + 1].strip(), plain(parts[n + 1])[:210], {}, {})
+    return [(f"{path}/{parts[n]}", parts[n + 1].strip(), plain(parts[n + 1])[:210], {}, {}, [], {})
             for n in range(1, len(parts) - 1, 2)]
 
 
@@ -468,12 +501,64 @@ def fetch(key, checkout):
     subprocess.run(["git", "-C", str(checkout), "sparse-checkout", "set", *folders, *(more[0] if more else [])], check=True)
 
 
+ONNXRUNTIME_API = """
+InferenceSession RunOptions SessionOptions ExecutionMode ExecutionOrder GraphOptimizationLevel OrtAllocatorType
+OrtArenaCfg OrtMemoryInfo OrtMemType create_and_register_allocator create_and_register_allocator_v2
+disable_telemetry_events enable_telemetry_events get_all_providers get_available_providers get_build_info
+get_version_string has_collective_ops get_device set_default_logger_callback set_default_logger_severity
+set_default_logger_verbosity set_seed OrtValue SparseTensor IOBinding SessionIOBinding OrtDevice ModelMetadata
+NodeArg backend.is_compatible backend.prepare backend.run backend.supports_device
+"""
+
+
+def generated_pages(key, checkout):
+    """Name the API pages that a website builds with a script of its own rather than with Sphinx."""
+    if key in ("tensorflow", "nltk", "skimage", "cv2"):
+        return ["*"]  # Everything that is public
+    if key == "einops":
+        names = re.findall(r"api/(\w+)\.md", (checkout / "mkdocs.yml").read_text(encoding="utf-8"))
+        return ["einops." + part for name in names for part in ([name] if name != "pack_unpack" else ["pack", "unpack"])]
+    if key == "onnxruntime":
+        # The list is docs/python/api_summary.rst on the main branch, which the website's branch does not hold.
+        return ["onnxruntime." + name for name in ONNXRUNTIME_API.split()]
+    if key == "keras":
+        return re.findall(r"\"(keras\.[\w.]+)\"", (checkout / "scripts" / "api_master.py").read_text(encoding="utf-8"))
+    return ()
+
+
+def standard_library_members(names, documented):
+    """Match inherited members of the standard library with the class whose text covers them.
+
+    The website describes logging.FileHandler.setLevel, for example, as logging.Handler.setLevel.
+    """
+    for name in names:
+        owner, _, leaf = name.rpartition(".")
+        if name in documented or not owner or ":" in name:
+            continue
+        for cut in range(owner.count("."), 0, -1):
+            parts = owner.split(".")
+            try:
+                value = importlib.import_module(".".join(parts[:cut]))
+                value = functools.reduce(getattr, parts[cut:], value)
+            except (ImportError, AttributeError):
+                continue
+            for base in getattr(value, "__mro__", ()) if isinstance(value, type) else ():
+                places = [base.__module__, base.__module__.lstrip("_"), base.__module__.rpartition(".")[0]]
+                makes = [f"{place}.{kind}.{leaf}" for place in places for kind in (base.__qualname__, base.__qualname__.lstrip("_"))]
+                # The functions of the random module are the methods of a hidden Random object.
+                found = next((made for made in (*makes, *([f"random.{leaf}"] if base.__name__ == "Random" else [])) if made in documented), None)
+                if found:
+                    yield name, found
+                    break
+            break
+
+
 def pack(value):
     raw = json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode()
     return gzip.compress(raw, compresslevel=9, mtime=0)
 
 
-def write(key, results, data, label, version):
+def write(key, results, data, label, version, also_published=()):
     pages, titles, web, files = [], results[0][1], results[0][2], results[0][3]
     for part in results:
         pages += part[0]
@@ -481,8 +566,9 @@ def write(key, results, data, label, version):
     name = key + "_guide"
     for old in data.glob(name + ".*.gz"):
         old.unlink()
-    bodies, rows, mentions, details = [], [], {}, {}
-    for path, body, summary, mentioned, detailed in pages:
+    bodies, rows, mentions, details, calls, published = [], [], {}, {}, {}, set(also_published)
+    for path, body, summary, mentioned, detailed, shown, called in pages:
+        published |= {name for name in shown if name.split(".")[0] == key.partition("_tutorials")[0]}
         words = len(plain(re.sub(r"<a .*?</a>|^#.*$|!?\[[^\]]*\]\([^)]*\)|<img[^>]*>", "", body, flags=re.M)))
         if words < 80 and body.count("<a href=") < 4 or words < 400 and re.search(
                 r"(?:has been|was|is) (?:moved|deprecated|removed|deleted)|redirect", body):
@@ -497,14 +583,21 @@ def write(key, results, data, label, version):
         for symbol, text in detailed.items():
             if len(text) > len(details.get(symbol, "")):
                 details[symbol] = text
+                calls[symbol] = called.get(symbol, [])
     places = {symbol: [n for _, n in sorted(found, key=lambda item: (-item[0], item[1]))[:6]]
               for symbol, found in sorted(mentions.items())}
     spots = {}
     for symbol, text in sorted(details.items()):
         spots[symbol] = len(bodies)
         bodies.append(text)
+    if key == "python":
+        names = [row[0] for row in json.loads(gzip.decompress((data / "python.index.gz").read_bytes()))]
+        for symbol, source in list(standard_library_members(names, spots)):
+            spots[symbol] = spots[source]
+            calls[symbol] = calls.get(source, [])
     (data / f"{name}.index.gz").write_bytes(pack(rows))
-    (data / f"{name}.links.gz").write_bytes(pack({"mentions": places, "details": spots}))
+    (data / f"{name}.links.gz").write_bytes(pack({"mentions": places, "details": spots, "published": sorted(published),
+                                                      "calls": {name: found for name, found in sorted(calls.items()) if found}}))
     for n in range(0, len(bodies), CHUNK):
         (data / f"{name}.doc.{n // CHUNK}.gz").write_bytes(pack(bodies[n:n + CHUNK]))
     size = sum(file.stat().st_size for file in data.glob(name + ".*.gz"))
@@ -536,7 +629,7 @@ def main():
                 shutil.copy(checkouts / key / "LICENSE", ROOT / "reference" / "licenses" / f"{key}.txt")
         with ProcessPoolExecutor(4) as pool:
             shares = {key: 4 if key in ("torch", "torch_tutorials", "transformers", "lightning", "statsmodels", "jax",
-                                        "torchmetrics", "PIL", "cv2", "skimage", "catboost", "flax") else 1 for key in keys}
+                                        "torchmetrics", "PIL", "cv2", "skimage", "catboost", "flax", "python") else 1 for key in keys}
             jobs = {key: [pool.submit(worker, key, str(checkouts / key), str(data), str(lua), n, shares[key])
                           for n in range(shares[key])] for key in keys}
             done = {key: [job.result() for job in parts] for key, parts in jobs.items()}
@@ -544,7 +637,8 @@ def main():
             base = packs[key.partition("_tutorials")[0]]
             tag = PROJECTS[key][1]
             label = LABELS.get(key, base["label"])
-            packs[key + "_guide"] = write(key, results, data, label, base["version"] if tag and key != "onnxruntime" else "")
+            packs[key + "_guide"] = write(key, results, data, label, base["version"] if tag and key != "onnxruntime" else "",
+                                          generated_pages(key, checkouts / key))
         manifest["packs"] = list(packs.values())
         (data / "catalog.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         temporary_archive = ARCHIVE.with_suffix(".tmp")
