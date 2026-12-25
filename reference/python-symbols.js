@@ -26,9 +26,29 @@ const factories = new Map(
     'torch.tensor': 'torch.Tensor',
     'torch.zeros': 'torch.Tensor',
     'torch.ones': 'torch.Tensor',
+    'jax.numpy.array': 'jax.Array',
+    'jax.numpy.asarray': 'jax.Array',
+    'jax.numpy.arange': 'jax.Array',
+    'jax.numpy.zeros': 'jax.Array',
+    'jax.numpy.ones': 'jax.Array',
+    'tensorflow.constant': 'tensorflow.Tensor',
+    'tensorflow.data.Dataset.from_tensor_slices': 'tensorflow.data.Dataset',
+    'xgboost.train': 'xgboost.Booster',
+    'lightgbm.train': 'lightgbm.Booster',
+    'optuna.create_study': 'optuna.Study',
+    'spacy.load': 'spacy.Language',
+    'PIL.Image.open': 'PIL.Image.Image',
     'sklearn.metrics.ConfusionMatrixDisplay.from_predictions': 'sklearn.metrics.ConfusionMatrixDisplay',
     'sklearn.metrics.ConfusionMatrixDisplay.from_estimator': 'sklearn.metrics.ConfusionMatrixDisplay'
   })
+);
+// PyTorch calls that return a single tensor, so chains such as x.view(-1).sum() keep resolving.
+const tensorCalls = new RegExp(
+  '^torch\\.(?:nn\\.functional\\.(?!max_pool|adaptive_max|multi_head)[a-z]\\w*' +
+    '|(?:rand|randn|randint|randperm|arange|linspace|full|empty|eye|stack|cat|from_numpy|as_tensor|einsum' +
+    '|matmul|where|zeros_like|ones_like|rand_like|randn_like)' +
+    '|Tensor\\.(?:view|reshape|permute|transpose|squeeze|unsqueeze|flatten|contiguous|clone|detach|to|cpu|cuda' +
+    '|float|long|half|bool|int|expand|repeat|matmul|sum|mean|softmax|argmax|sigmoid|exp|log|requires_grad_))$'
 );
 const keywords = new Map([
   ['for', 'for'],
@@ -209,6 +229,9 @@ function returnType(value) {
   if (!value) return null;
   if (/^sklearn\.(?:\w+\.)+[A-Z]\w*\.fit$/.test(value)) return value.slice(0, -4);
   if (factories.has(value)) return factories.get(value);
+  const loaded = /^(.*\.[A-Z]\w*)\.(?:from_pretrained|from_config|load_from_checkpoint)$/.exec(value);
+  if (loaded) return loaded[1];
+  if (tensorCalls.test(value)) return 'torch.Tensor';
   if (/\.[A-Z]\w*$/.test(value) || value === 'numpy.ndarray') return value;
   return null;
 }
@@ -268,7 +291,7 @@ function resolve(doc, pos, catalog, previous = []) {
     return value;
   }
   const name = expression(token.expr, current.scopes[pos.line], pos.line, 0, 0);
-  return (name && catalog.names.get(name)) || null;
+  return (name && catalog.find(name)) || null;
 }
 
 function fromDefinition(uri, leaf, catalog) {
@@ -277,8 +300,9 @@ function fromDefinition(uri, leaf, catalog) {
   );
   if (!m || !leaf) return null;
   const module = [m[1], ...m[2].split('/').filter((x) => x !== '__init__')].join('.');
-  const direct = catalog.names.get(module + '.' + leaf);
+  const direct = catalog.find(module + '.' + leaf);
   if (direct) return direct;
+  if (module === 'torch._C._VariableFunctions') return catalog.find('torch.' + leaf) || null;
   if (/^numpy\._?core\.multiarray$/.test(module) && leaf === 'where')
     return catalog.names.get('numpy.where') || null;
   // Private implementation modules often implement several public methods with the same name.

@@ -176,7 +176,7 @@ function createReference(context, changed, targetEditor) {
     at,
     async named(name) {
       const c = await env.catalog();
-      const entry = c.names.get(name);
+      const entry = c.find(name);
       return entry ? render(c, entry) : null;
     },
     search,

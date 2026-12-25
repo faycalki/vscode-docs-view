@@ -8,15 +8,49 @@ import { EditorTargets, EditorTarget } from './editorTarget';
 type Tab = 'cursor' | 'search';
 
 interface Card {
+	/** Lets the view restore the reading position of a page. */
+	readonly id: number;
 	body: string;
 	page?: ReferencePage;
 	hover?: string;
-	back?: Card;
+	/** Where in the editor a page came from. Pages opened by a link have none. */
+	spot?: CacheKey;
+}
+
+/** The pages visited in one tab, in the order a browser would keep them. */
+class Trail {
+	private static readonly limit = 50;
+	private static nextId = 0;
+	private _cards: Card[] = [];
+	private _index = -1;
+
+	get current(): Card | undefined { return this._cards[this._index]; }
+	get previous(): Card | undefined { return this._cards[this._index - 1]; }
+	get next(): Card | undefined { return this._cards[this._index + 1]; }
+	has(card: Card) { return this._cards.includes(card); }
+
+	open(card: Omit<Card, 'id'>): Card {
+		const added = {...card, id: Trail.nextId++};
+		this._cards.splice(this._index + 1, Infinity, added);
+		if (this._cards.length > Trail.limit) { this._cards.shift(); }
+		this._index = this._cards.length - 1;
+		return added;
+	}
+
+	go(step: -1 | 1): boolean {
+		if (!this._cards[this._index + step]) { return false; }
+		this._index += step;
+		return true;
+	}
 }
 
 export class DocsViewViewProvider implements vscode.WebviewViewProvider {
 
 	public static readonly viewType = 'pythonSyntaxShelf.documentation';
+
+	private readonly _trails: Record<Tab, Trail> = {cursor: new Trail(), search: new Trail()};
+	/** The page most recently opened by moving the text cursor. */
+	private _followed?: Card;
 
 	private static readonly pinnedContext = 'pythonSyntaxShelf.documentationView.isPinned';
 
@@ -28,7 +62,6 @@ export class DocsViewViewProvider implements vscode.WebviewViewProvider {
 	private _currentCacheKey: CacheKey = cacheKeyNone;
 	private _loading?: { cts: vscode.CancellationTokenSource };
 
-	private readonly _cards: Partial<Record<Tab, Card>> = {};
 	private _tab: Tab = 'cursor';
 	private _autoOpen = true;
 	private _revealing = false;
@@ -122,15 +155,10 @@ export class DocsViewViewProvider implements vscode.WebviewViewProvider {
 
 		webviewView.webview.onDidReceiveMessage(message => {
 			if (this._view !== webviewView) { return; }
-			if (message?.type === 'parent') { this.showParent().catch(e => vscode.window.showErrorMessage('Python Syntax Shelf: ' + e.message)); }
-			if (message?.type === 'back') {
-				const back = this.visibleCard()?.back;
-				if (back) {
-					if (this._tab === 'cursor') { this.cancel(); }
-					this._cards[this._tab] = back;
-					this.sendCard();
-				}
-			}
+			if (message?.type === 'open' && typeof message.name === 'string') { this.open(message.name); }
+			if (message?.type === 'parent') { this.goUp(); }
+			if (message?.type === 'back') { this.goBack(); }
+			if (message?.type === 'forward') { this.goForward(); }
 			if (message?.type === 'tab' && (message.tab === 'cursor' || message.tab === 'search')) {
 				this.selectTab(message.tab);
 			}
@@ -202,7 +230,14 @@ export class DocsViewViewProvider implements vscode.WebviewViewProvider {
 						<button type="button" id="cursor-tab" role="tab" data-tab="cursor" aria-selected="true" aria-controls="main">Cursor</button>
 						<button type="button" id="search-tab" role="tab" data-tab="search" aria-selected="false" aria-controls="main" tabindex="-1">Search</button>
 					</div>
-					<button type="button" id="new-search" hidden>New search…</button>
+					<div class="shelf-tools">
+						<button type="button" id="new-search" hidden>New search…</button>
+						<div role="toolbar" aria-label="Page navigation">
+							<button type="button" data-go="back" aria-label="Back" disabled>←</button>
+							<button type="button" data-go="forward" aria-label="Forward" disabled>→</button>
+							<button type="button" data-go="parent" aria-label="Up one level" disabled>↑</button>
+						</div>
+					</div>
 				</div>
 				<article id="main" role="tabpanel" aria-labelledby="cursor-tab" tabindex="0"></article>
 
@@ -218,20 +253,39 @@ export class DocsViewViewProvider implements vscode.WebviewViewProvider {
 		this._loading = undefined;
 	}
 
-	private visibleCard(): Card | undefined {
-		return this._cards[this._tab] ?? this._cards.search;
+	/** The Cursor tab borrows the search page until the cursor has found something of its own. */
+	private visibleTrail(): Trail {
+		return this._trails[this._tab].current ? this._trails[this._tab] : this._trails.search;
 	}
 
 	private sendCard() {
-		const card = this.visibleCard();
+		const trail = this.visibleTrail();
+		const card = trail.current;
+		const label = (other?: Card) => other && (other.page?.name ?? 'Editor hover');
 		this._view?.webview.postMessage(card ? {
-			type: 'update', tab: this._tab, body: card.body, hover: card.hover,
-			reference: card.page?.name, parameter: card.page?.parameter, back: !!card.back,
+			type: 'update', tab: this._tab, id: card.id, body: card.body, hover: card.hover,
+			reference: card.page?.name, parameter: card.page?.parameter,
+			back: label(trail.previous), forward: label(trail.next), parent: card.page?.parent,
 		} : {type: 'noContent', tab: this._tab});
 	}
 
+	private go(step: -1 | 1) {
+		if (!this.visibleTrail().go(step)) { return; }
+		if (this._tab === 'cursor') { this.cancel(); }
+		this.sendCard();
+	}
+
+	public goBack() { this.go(-1); }
+
+	public goForward() { this.go(1); }
+
+	public goUp() {
+		const parent = this.visibleTrail().current?.page?.parent;
+		if (parent) { this.open(parent); }
+	}
+
 	private selectTab(tab: Tab) {
-		if (tab === 'search' && !this._cards.search) {
+		if (tab === 'search' && !this._trails.search.current) {
 			vscode.commands.executeCommand('pythonSyntaxShelf.searchPythonReference', '');
 			return;
 		}
@@ -254,19 +308,26 @@ export class DocsViewViewProvider implements vscode.WebviewViewProvider {
 			.finally(() => { this._revealing = false; });
 	}
 
-	private async showParent() {
+	/** Follow a link within the visible tab. */
+	private async open(name: string) {
 		const tab = this._tab;
-		const from = this.visibleCard();
-		if (!from?.page?.owner) { return; }
-		const page = await this._reference.named(from.page.owner);
-		if (!page || this._tab !== tab || this.visibleCard()?.page !== from.page) { return; }
-		if (tab === 'cursor') { this.cancel(); }
-		this._cards[tab] = {body: page.html, page, back: from};
-		this.sendCard();
+		const trail = this.visibleTrail();
+		const from = trail.current;
+		try {
+			const page = await this._reference.named(name);
+			if (!page || this._tab !== tab || trail.current !== from || page.name === from?.page?.name) { return; }
+			if (tab === 'cursor') { this.cancel(); }
+			trail.open({body: page.html, page});
+			this.sendCard();
+		} catch (e) {
+			vscode.window.showErrorMessage('Python Syntax Shelf: ' + (e as Error).message);
+		}
 	}
 
 	public async showReference(page: ReferencePage) {
-		this._cards.search = {body: page.html, page};
+		if (this._trails.search.current?.page?.name !== page.name) {
+			this._trails.search.open({body: page.html, page});
+		}
 		this.selectTab('search');
 		if (!this._view?.visible) {
 			await vscode.commands.executeCommand(DocsViewViewProvider.viewType + '.focus', {preserveFocus: true});
@@ -290,13 +351,21 @@ export class DocsViewViewProvider implements vscode.WebviewViewProvider {
 		const pos = editor.selection.active;
 		let page: ReferencePage | null = null;
 		let hover = '';
+		let painted: Card | undefined;
 		const paint = () => {
 			if (this._loading !== current || token.isCancellationRequested) { return; }
 			const body = page?.html || hover;
-			if (body) {
-				this._cards.cursor = {body, page: page ?? undefined, hover};
-				if (this._tab === 'cursor') { this.sendCard(); }
-			}
+			if (!body) { return; }
+			const trail = this._trails.cursor;
+			const last = this._followed && trail.has(this._followed) ? this._followed : undefined;
+			const card = {body, page: page ?? undefined, hover, spot: key};
+			// Typing, late hovers and repeated visits refresh a page. Only a new symbol adds one.
+			const refreshed = painted ?? (last && (sameSpot(last.spot, key) ||
+				(trail.current === last && (page ? last.page?.name === page.name : !last.page && last.body === body)))
+				? last : undefined);
+			if (refreshed) { Object.assign(refreshed, card); }
+			painted = this._followed = refreshed ?? trail.open(card);
+			if (this._tab === 'cursor' && trail.current === painted) { this.sendCard(); }
 		};
 		const local = this._reference.at(doc, pos, token).then(result => {
 			page = result;
@@ -380,6 +449,11 @@ function cacheKeyEquals(a: CacheKey, b: CacheKey): boolean {
 	}
 
 	return a.equals(b);
+}
+
+/** Whether two keys mean the same word in the same document, even if text elsewhere was edited. */
+function sameSpot(a: CacheKey | undefined, b: DocumentCacheKey): boolean {
+	return a?.type === 'document' && new DocumentCacheKey(a.url, b.version, a.wordRange).equals(b);
 }
 
 function createCacheKey(editor: EditorTarget): DocumentCacheKey {

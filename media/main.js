@@ -4,6 +4,24 @@
   const main = document.getElementById('main');
   const tabs = [...document.querySelectorAll('.shelf-nav [role="tab"]')];
   const newSearch = document.getElementById('new-search');
+  const tools = [...document.querySelectorAll('.shelf-nav [data-go]')];
+  for (const tool of tools) tool.addEventListener('click', () => api.postMessage({ type: tool.dataset.go }));
+  const keys = { ArrowLeft: 'back', ArrowRight: 'forward', ArrowUp: 'parent' };
+  document.addEventListener('keydown', (event) => {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !keys[event.key]) return;
+    event.preventDefault();
+    event.stopPropagation(); // Otherwise VS Code also moves back or forward in the editor.
+    api.postMessage({ type: keys[event.key] });
+  });
+  const hints = { back: 'Back to ', forward: 'Forward to ', parent: 'Up to ' };
+  const shortcuts = { back: ' (Alt+Left)', forward: ' (Alt+Right)', parent: ' (Alt+Up)' };
+  function updateTools(data) {
+    for (const tool of tools) {
+      const target = data[tool.dataset.go];
+      tool.disabled = !target;
+      tool.title = target ? hints[tool.dataset.go] + target + shortcuts[tool.dataset.go] : '';
+    }
+  }
   newSearch.addEventListener('click', () => api.postMessage({ type: 'search' }));
   for (const tab of tabs) {
     tab.addEventListener('click', () => api.postMessage({ type: 'tab', tab: tab.dataset.tab }));
@@ -19,7 +37,8 @@
       }
     });
   }
-  let currentName, lastBody, lastHover, lastParameter;
+  let currentName, currentId, lastBody, lastHover, lastParameter;
+  const positions = new Map();
   const clean = (html) => DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
 
   function button(label, action) {
@@ -63,9 +82,8 @@
         section.open = true;
         reveal(section.querySelector('summary'), true);
       }
-    } else if (['parent', 'back', 'search'].includes(control.dataset.refAction)) {
-      api.postMessage({ type: control.dataset.refAction });
-    }
+    } else if (control.dataset.refOpen) api.postMessage({ type: 'open', name: control.dataset.refOpen });
+    else if (control.dataset.refAction === 'search') api.postMessage({ type: 'search' });
   });
 
   window.addEventListener('message', ({ data }) => {
@@ -77,6 +95,7 @@
       if (active) main.setAttribute('aria-labelledby', tab.id);
     }
     newSearch.hidden = data.tab !== 'search';
+    updateTools(data);
     if (data.type === 'noContent') {
       if (lastBody === null) return;
       const empty = document.createElement('div'),
@@ -88,8 +107,14 @@
       empty.append(title, hint, button('Search Python Reference', 'search'));
       main.replaceChildren(empty);
       lastBody = null;
-      currentName = lastHover = lastParameter = undefined;
+      currentName = currentId = lastHover = lastParameter = undefined;
       return;
+    }
+    const switched = currentId !== data.id;
+    if (switched) {
+      if (currentId !== undefined) positions.set(currentId, window.scrollY);
+      if (positions.size > 100) positions.delete(positions.keys().next().value);
+      currentId = data.id;
     }
     if (currentName !== data.reference || lastBody !== data.body) {
       main.innerHTML = clean(data.body);
@@ -99,12 +124,6 @@
       window.scrollTo(0, 0);
     }
     // Late language-server updates must preserve the reader's scroll and expanded sections.
-    const back = main.querySelector('.ref-back');
-    if (data.back && !back) {
-      const control = button('← Back to member', 'back');
-      control.className = 'ref-back';
-      main.prepend(control);
-    } else if (!data.back && back) back.remove();
     if (data.parameter !== lastParameter) {
       lastParameter = data.parameter;
       if (data.parameter) jumpToParameter(data.parameter, false);
@@ -113,6 +132,7 @@
         window.scrollTo(0, 0);
       }
     }
+    if (switched && positions.has(data.id)) window.scrollTo(0, positions.get(data.id));
     if (!data.reference || lastHover === data.hover) return;
     main.querySelector('#native-hover')?.remove();
     lastHover = data.hover;

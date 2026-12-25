@@ -14,7 +14,9 @@ If you installed the earlier fork as `faycalki.docs-view` or `faycalki.docs-view
 
 | Action | Result |
 | --- | --- |
-| In **Cursor**, click a name or move the caret onto it | The heading shows the symbol kind, its owner, and the selected member. For `frame.groupby`, click **DataFrame** to read the class and **← Back to member** to return. The usual editor hover is available below. Blank lines, comments without documentation, and notebook cells without a result keep the last page visible. |
+| In **Cursor**, click a name or move the caret onto it | The heading shows the symbol kind, its owner, and the selected member. For `frame.groupby`, click **DataFrame** to read the class. The usual editor hover is available below. Blank lines, comments without documentation, and notebook cells without a result keep the last page visible. |
+| Click any part of the dotted name under the heading | On `torch.nn.functional.relu`, click **functional**, **nn** or **torch** to open that module. Module pages list their submodules, classes and functions, and class pages list their methods and base classes. Every name is a link. |
+| Use **←**, **→** and **↑**, or **Alt+Left**, **Alt+Right** and **Alt+Up** while the view has focus | Go back, forward, or up one level. **Cursor** and **Search** each keep their own history of 50 pages and your place on each page. |
 | Click a keyword argument in your code | In `coefplot.plot(xticks_rotation="vertical")`, clicking `xticks_rotation` opens its parameter description. You can also click a documented parameter in the signature or jump directly to **Returns** or **Examples**. |
 | Press **Ctrl+Alt+J** (**Cmd+Alt+J** on macOS) or click the magnifier | Search across libraries. Try `np.where`, `df.groupby`, `train_test_split`, `xticks_rotation`, or `list comprehension`. Use ↑/↓ to select, Tab to complete a name, and Enter to open the result in **Search**. It stays there while you edit or change notebook cells. Select **Cursor** to resume following the editor, **Search** to revisit the result, or **New search…** to look up another symbol. |
 | Click the pin in the view title | Hold the current **Cursor** page while moving around the editor. Unpin to resume. |
@@ -33,7 +35,21 @@ model = LinearRegression()
 model.fit(X, y)               # Click fit
 ```
 
-The bundled catalog has 35,094 entries across Python 3.12, NumPy, pandas, SciPy, scikit-learn, seaborn, Matplotlib and 18 PyTorch starter entries. It contains API docstrings and syntax topics. Signatures and examples appear where the original package or a bundled syntax card provides them. Lookup is local after installation. Optional indexing imports supported packages in the interpreter you choose.
+## What is included
+
+The bundled catalog has 96,226 entries from 45 libraries. It contains API docstrings and syntax topics.
+
+| Area | Libraries |
+| --- | --- |
+| Python and data | Python 3.12, NumPy, pandas, SciPy, Matplotlib, seaborn, statsmodels |
+| PyTorch | PyTorch, torchvision, torchaudio, Lightning, TorchMetrics, timm, einops |
+| Hugging Face | Transformers, Datasets, Tokenizers, Accelerate, PEFT, Diffusers, TRL, Evaluate, Sentence Transformers, Hugging Face Hub, safetensors |
+| TensorFlow and JAX | TensorFlow, Keras, JAX, Flax, Optax |
+| Classical ML | scikit-learn, XGBoost, LightGBM, CatBoost, imbalanced-learn, Optuna, SHAP, UMAP |
+| Language and vision | NLTK, spaCy, OpenCV, scikit-image, Pillow |
+| Deployment | ONNX, ONNX Runtime |
+
+The version is shown at the top of each page. Signatures and examples appear where the original package or a bundled syntax card provides them. Lookup is local after installation. Optional indexing imports supported packages in the interpreter you choose.
 
 Cursor lookup follows explicit imports, aliases, direct constructors, and common factories. In Jupyter `.ipynb` notebooks, click a symbol while editing or navigate between code cells. In cell navigation mode the view uses the last caret position for that cell, or the first call or symbol when visiting a cell for the first time. Imports and assignments in preceding Python cells are resolved in document order. Edits or moves to those cells update the reference. You can look things up before running a kernel. For dynamic or ambiguous expressions it asks the editor for a definition or shows the ordinary hover. Search also works when the symbol has not been imported. A saved Obsidian link such as `vscode://faycalki.python-syntax-shelf/search?q=np.where` opens the same search.
 
@@ -55,4 +71,4 @@ npm run release:zip
 
 The VSIX is written to the repository root and the complete release kit to `release/`. The [publishing guide](https://github.com/faycalki/vscode-docs-view/blob/master/PUBLISHING.md) covers first-time Marketplace setup and automatic patch releases.
 
-The build expands `reference/bundled.zip` into individually compressed files. The extension reads an index once, then loads documentation bodies on demand. The source [indexer](reference/scripts/build_index.py) lists the covered modules. Package licenses are in [reference/licenses](reference/licenses). The original extension is available at [mattbierner/vscode-docs-view](https://github.com/mattbierner/vscode-docs-view).
+The build expands `reference/bundled.zip` into individually compressed files. The extension reads an index once, then loads documentation bodies on demand. The source [indexer](reference/scripts/build_index.py) lists the covered modules. To update the AI/ML references, change the pinned versions in `scripts/refresh_reference.py` and run it with [uv](https://docs.astral.sh/uv/) installed. Package licenses are in [reference/licenses](reference/licenses). The original extension is available at [mattbierner/vscode-docs-view](https://github.com/mattbierner/vscode-docs-view).

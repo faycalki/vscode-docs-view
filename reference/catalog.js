@@ -11,18 +11,39 @@ const ALIAS = new Map(Object.entries({
   sns: 'seaborn', so: 'seaborn.objects', plt: 'matplotlib.pyplot', mpl: 'matplotlib',
   ax: 'matplotlib.axes.axes', fig: 'matplotlib.figure.figure', sp: 'scipy', stats: 'scipy.stats',
   nn: 'torch.nn', f: 'torch.nn.functional', tensor: 'torch.tensor', optim: 'torch.optim',
+  tf: 'tensorflow', jnp: 'jax.numpy', nnx: 'flax.nnx', xgb: 'xgboost', lgb: 'lightgbm', cb: 'catboost',
+  sm: 'statsmodels.api', smf: 'statsmodels.formula.api', ort: 'onnxruntime', hf: 'transformers',
+  opencv: 'cv2', pillow: 'pil', pl: 'lightning.pytorch', 'scikit-image': 'skimage',
+  'imbalanced-learn': 'imblearn', huggingface: 'transformers',
   display: 'sklearn.metrics.confusionmatrixdisplay', 'scikit-learn': 'sklearn',
   pytorch: 'torch', py: 'python'
 }));
 const START = [
   'numpy.reshape', 'pandas.DataFrame.groupby', 'sklearn.model_selection.cross_val_score',
   'seaborn.heatmap', 'scipy.stats.ttest_ind', 'matplotlib.pyplot.subplots',
-  'Python: list comprehension', 'torch.nn.Linear'
+  'Python: list comprehension', 'torch.nn.Linear', 'torch.nn.functional', 'transformers.pipeline',
+  'keras.layers.Dense', 'jax.numpy'
+];
+// Older import paths that the current packages document under another name.
+const MOVED = [['tensorflow.keras', 'keras'], ['pytorch_lightning', 'lightning.pytorch'], ['tf_keras', 'keras']];
+// What the transformers Auto classes hand back is a concrete model, tokenizer or configuration.
+const AUTO = [
+  [/^transformers\.AutoModel\w*$/, ['transformers.PreTrainedModel', 'transformers.GenerationMixin']],
+  [/^transformers\.AutoTokenizer$/, ['transformers.PreTrainedTokenizerBase']],
+  [/^transformers\.AutoProcessor$/, ['transformers.ProcessorMixin']],
+  [/^transformers\.AutoConfig$/, ['transformers.PreTrainedConfig', 'transformers.PretrainedConfig']]
 ];
 const POPULAR = new Set([...START, 'numpy.array', 'numpy.where', 'pandas.read_csv',
   'pandas.DataFrame', 'pandas.Series', 'numpy.ndarray', 'sklearn.metrics.f1_score',
   'sklearn.model_selection.StratifiedKFold', 'sklearn.metrics.ConfusionMatrixDisplay.plot',
   'sklearn.model_selection.train_test_split', 'scipy.stats.norm', 'torch.tensor',
+  'torch.Tensor', 'torch.nn.Module', 'torch.nn.functional.relu', 'torch.nn.functional.cross_entropy',
+  'torch.nn.Conv2d', 'torch.optim.Adam', 'torch.optim.AdamW', 'torch.utils.data.DataLoader',
+  'torch.utils.data.Dataset', 'torch.no_grad', 'torch.einsum', 'transformers.Trainer',
+  'transformers.AutoModel', 'transformers.AutoTokenizer',
+  'transformers.PreTrainedModel.from_pretrained', 'datasets.load_dataset', 'keras.Model',
+  'keras.Sequential', 'tensorflow.constant', 'tensorflow.data.Dataset', 'jax.jit', 'jax.grad',
+  'xgboost.XGBClassifier', 'lightgbm.LGBMClassifier', 'cv2.imread', 'optuna.create_study',
   'builtins.range', 'builtins.enumerate', 'builtins.zip']);
 const BASES = {
   python: 'https://docs.python.org/3/search.html', numpy: 'https://numpy.org/doc/stable/search.html',
@@ -40,7 +61,7 @@ function seedAt(line, column) {
   return '';
 }
 
-function queryParts(input) {
+function queryParts(input, packs) {
   const raw = String(input || '').trim().slice(0, 180);
   const text = raw.toLowerCase()
     .replace(/^(df|s|ser)\.groupby(?:\([^)]*\))?\./, (_, receiver) =>
@@ -51,7 +72,7 @@ function queryParts(input) {
   const translated = ALIAS.get(head);
   const full = qualified ? [translated || head, ...rest].join('.') : text;
   const pack = (translated || head).split('.')[0];
-  const scoped = qualified && Object.hasOwn(BASES, pack) ? pack : null;
+  const scoped = qualified ? packs.get(pack) ?? null : null;
   return {raw, text, full, qualified, scoped, tokens: words(text).split(' ').filter(Boolean),
     compact: squeeze(text), suffix: rest.join('.'), head};
 }
@@ -68,18 +89,38 @@ function subsequence(needle, haystack) {
   return spread <= Math.max(4, needle.length) ? 230 - spread * 3 - first : 0;
 }
 
-function prepare(row, pack) {
-  const [name, sig, summary, doc, tags, link, kind] = row;
-  const topic = name.startsWith('Python: ');
-  const key = topic ? name.slice(8).toLowerCase() : name.toLowerCase()
-    .replace(/^pandas\.core\.groupby\.generic\.(dataframegroupby|seriesgroupby)\./, 'pandas.api.typing.$1.');
-  const leaf = topic ? key : key.split('.').pop();
-  const cleanName = words(topic ? name.slice(8) : name);
-  const compactLeaf = squeeze(leaf);
-  return {name, sig, summary, doc, kind, tags: (tags || '').toLowerCase(), link, pack, key, leaf, cleanName,
-    compactLeaf, compactName: squeeze(key), extra: (summary + ' ' + sig).toLowerCase(),
-    priority: (POPULAR.has(name) ? 20 : 0) + (key.startsWith('builtins.') ? 7 : 0)
-      - Math.min(6, key.split('.').length), topic};
+// Equally good matches favor the libraries that most code starts from.
+const WEIGHT = {python: 4, numpy: 4, pandas: 4, sklearn: 4, scipy: 4, matplotlib: 4, seaborn: 4, torch: 4,
+  transformers: 2, tensorflow: 2, keras: 2, jax: 2};
+
+class Entry {
+  constructor(row, pack) {
+    const [name, sig, summary, doc, tags, link, kind, bases] = row;
+    this.name = name;
+    this.sig = sig;
+    this.summary = summary;
+    this.doc = doc;
+    this.kind = kind;
+    this.bases = bases;
+    this.tags = (tags || '').toLowerCase();
+    this.link = link;
+    this.pack = pack;
+    this.topic = name.startsWith('Python: ');
+    this.key = this.topic ? name.slice(8).toLowerCase() : name.toLowerCase()
+      .replace(/^pandas\.core\.groupby\.generic\.(dataframegroupby|seriesgroupby)\./, 'pandas.api.typing.$1.');
+    this.leaf = this.topic ? this.key : this.key.slice(this.key.lastIndexOf('.') + 1);
+    this.priority = (POPULAR.has(name) ? 20 : 0) + (this.key.startsWith('builtins.') ? 7 : 0)
+      + (WEIGHT[pack.id] || 0) - Math.min(6, this.key.split('.').length);
+  }
+  // Only searches need these, and cursor lookups should not wait for them.
+  get cleanName() { return this.keep('cleanName', words(this.topic ? this.name.slice(8) : this.name)); }
+  get compactLeaf() { return this.keep('compactLeaf', squeeze(this.leaf)); }
+  get compactName() { return this.keep('compactName', squeeze(this.key)); }
+  get extra() { return this.keep('extra', (this.summary + ' ' + this.sig).toLowerCase()); }
+  keep(field, value) {
+    Object.defineProperty(this, field, {value});
+    return value;
+  }
 }
 
 function score(e, q) {
@@ -122,15 +163,63 @@ async function unzipJSON(file) {
 async function readPacks(root, local = false) {
   const data = JSON.parse(await fs.readFile(path.join(root, 'catalog.json'), 'utf8'));
   if (data.schema !== 1 || !Array.isArray(data.packs)) throw new Error('Unsupported reference catalog.');
-  return data.packs.filter(p => Object.hasOwn(BASES, p.id)).map(p => ({...p, root, local}));
+  return data.packs.filter(p => /^[A-Za-z]\w*$/.test(p.id)).map(p => ({...p, root, local}));
 }
 
 class Catalog {
-  constructor(packs, entries) {
+  constructor(packs, entries, aliases = []) {
     this.packs = packs;
     this.entries = entries.flat();
     this.names = new Map(this.entries.map(entry => [entry.name, entry]));
+    this.aliases = new Map(aliases.flatMap(Object.entries));
+    this.scopes = new Map(packs.map(p => [p.id.toLowerCase(), p.id]));
     this.chunks = new Map();
+    this.children = new Map();
+    this.connect();
+  }
+  // Give every dotted prefix a page that lists what it contains, documented or not.
+  connect() {
+    for (let i = 0; i < this.entries.length; i++) {
+      const e = this.entries[i];
+      const dot = e.topic ? -1 : e.name.lastIndexOf('.');
+      if (dot < 0) continue;
+      const parent = e.name.slice(0, dot);
+      if (!this.names.has(parent)) {
+        const kind = /^[A-Z]/.test(parent.slice(parent.lastIndexOf('.') + 1)) ? 'class' : 'module';
+        const added = new Entry([parent, '', '', -1, '', null, kind], e.pack);
+        this.names.set(parent, added);
+        this.entries.push(added); // Visited later by this loop, so its own parent is linked too.
+      }
+      if (!this.children.has(parent)) this.children.set(parent, []);
+      this.children.get(parent).push(e);
+    }
+  }
+  // Follow re-exports, moved packages and base classes to the entry that documents a dotted name.
+  find(name, depth = 0) {
+    const exact = this.names.get(name);
+    if (exact || depth > 8) return exact;
+    if (this.aliases.has(name)) return this.find(this.aliases.get(name), depth + 1);
+    for (const [from, to] of MOVED) {
+      if (name === from || name.startsWith(from + '.')) return this.find(to + name.slice(from.length), depth + 1);
+    }
+    const dot = name.lastIndexOf('.');
+    const owner = dot > 0 ? this.find(name.slice(0, dot), depth + 1) : undefined;
+    return owner && this.member(owner, name.slice(dot + 1), depth + 1);
+  }
+  member(owner, leaf, depth = 0) {
+    const own = this.names.get(owner.name + '.' + leaf) ||
+      (this.aliases.has(owner.name + '.' + leaf) && this.find(owner.name + '.' + leaf, depth + 1));
+    if (own) return own;
+    for (const base of this.basesOf(owner)) {
+      const inherited = this.names.get(base.name + '.' + leaf);
+      if (inherited) return inherited;
+    }
+    return undefined;
+  }
+  basesOf(e) {
+    const listed = e.bases || AUTO.find(([pattern]) => pattern.test(e.name))?.[1] || [];
+    return [...new Set(listed.map(name => this.names.get(name) || this.names.get(this.aliases.get(name))))]
+      .filter(base => base && base !== e);
   }
   static async load(bundled, overlay) {
     const packs = new Map((await readPacks(bundled)).map(p => [p.id, p]));
@@ -145,12 +234,14 @@ class Catalog {
         for (const row of rows) row[6] ||= kinds.get(row[0]) || 'symbol';
       }
       if (rows.length !== p.count) throw new Error('Incomplete index for ' + p.label + '.');
-      return rows.map(row => prepare(row, p));
+      return rows.map(row => new Entry(row, p));
     }));
-    return new Catalog(selected, entries);
+    const aliases = await Promise.all(selected.filter(p => p.aliases)
+      .map(p => unzipJSON(path.join(p.root, p.id + '.alias.gz'))));
+    return new Catalog(selected, entries, aliases);
   }
   search(input, group = '', recent = [], limit = 45) {
-    const q = queryParts(input);
+    const q = queryParts(input, this.scopes);
     if (!q.text) {
       const choices = [...new Set([...recent, ...START])].map(n => this.names.get(n))
         .filter(e => e && (!group || e.pack.id === group));
@@ -169,8 +260,33 @@ class Catalog {
       const value = score(e, q);
       if (value) candidates.push([value + e.priority, e]);
     }
+    const reached = q.qualified && this.reached(q, !candidates.length);
+    if (reached && !(group && reached.pack.id !== group)) {
+      const listed = candidates.find(pair => pair[1] === reached);
+      if (listed) listed[0] = Math.max(listed[0], 1040);
+      else candidates.push([1040, reached]);
+    }
     candidates.sort((a, b) => b[0] - a[0] || a[1].key.length - b[1].key.length || a[1].name.localeCompare(b[1].name));
     return {total: candidates.length, entries: candidates.slice(0, limit).map(pair => pair[1])};
+  }
+  // Searches such as nn.Linear.state_dict or a full defining path name a symbol indirectly.
+  reached(q, loose) {
+    const path = q.raw.replace(/\s*[[(].*$/, '');
+    const head = path.split('.', 1)[0];
+    const exact = this.find((ALIAS.get(head.toLowerCase()) || head) + path.slice(head.length)) || this.find(path);
+    if (exact) return exact;
+    if (!this.owners) {
+      this.owners = new Map();
+      for (const e of this.entries) {
+        if (!this.owners.has(e.key) || e.kind === 'class') this.owners.set(e.key, e);
+      }
+    }
+    const key = q.full.slice(0, q.full.lastIndexOf('.'));
+    const leaf = path.slice(path.lastIndexOf('.') + 1);
+    const owner = this.owners.get(key);
+    if (owner || !loose || key.includes('.')) return owner && this.member(owner, leaf);
+    return this.entries.filter(e => e.kind === 'class' && e.leaf === key)
+      .sort((a, b) => b.priority - a.priority).map(e => this.member(e, leaf)).find(Boolean);
   }
   publicEntry(e) {
     return {name: e.name, sig: e.sig, summary: e.summary, label: e.pack.label, version: e.pack.version,
@@ -178,7 +294,7 @@ class Catalog {
   }
   async body(name) {
     const e = this.names.get(name);
-    if (!e) return '';
+    if (!e || e.doc < 0) return '';
     const {id, root, chunk} = e.pack;
     const key = id + '.doc.' + Math.floor(e.doc / chunk) + '.gz';
     if (!this.chunks.has(key)) {
@@ -193,6 +309,7 @@ class Catalog {
     // Only these hand-checked starter links are direct URLs. Other entries search the project site.
     if (e.link && e.pack.kind === 'starter' && e.link.startsWith('https://docs.pytorch.org/docs/2.9/generated/')) return e.link;
     let base = BASES[e.pack.id];
+    if (!base) return null;
     if (e.pack.id === 'python') base = base.replace('/3/', '/' + e.pack.version.split('.').slice(0, 2).join('.') + '/');
     const q = e.topic ? e.leaf : e.name.replace(/^builtins\./, '');
     return base + '?q=' + encodeURIComponent(q);

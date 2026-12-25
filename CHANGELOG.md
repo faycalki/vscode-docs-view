@@ -1,5 +1,15 @@
 # Change Log
 
+## 0.5.0 — AI/ML libraries and page navigation
+
+- Added full offline references for PyTorch and 37 more AI/ML libraries, including TensorFlow, Keras, JAX, the Hugging Face stack, XGBoost, LightGBM, spaCy and OpenCV. The catalog grew from 35,094 to 96,226 entries.
+- Every part of a dotted name is a link. From `torch.nn.functional.relu`, click `functional` to open the module.
+- Module pages list their submodules, classes and functions. Class pages list their members and base classes.
+- Back, forward and up buttons, with Alt+Left, Alt+Right and Alt+Up. Cursor and Search keep separate histories and reading positions.
+- Cursor lookup follows re-exports, inherited methods, `tf.keras`, `pytorch_lightning`, `from_pretrained` and common tensor chains.
+- Code fences, doctests and Hugging Face argument lists are formatted.
+- Index Python Environment covers the same libraries, and a library that fails to import no longer stops the others.
+
 ## 0.4.1 — Marketplace icon
 
 - Added original Syntax Shelf artwork for the Marketplace listing.

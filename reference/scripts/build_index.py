@@ -1,14 +1,21 @@
 """Export local API help without executing examples. Run with Python 3.10+ and -I."""
 import argparse
+import builtins
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import importlib
 import importlib.metadata
+import importlib.util
 import inspect
 import json
 import os
 from pathlib import Path
+import pkgutil
 import platform
 import re
+import shutil
+import subprocess
+import sys
 import types
 import warnings
 
@@ -53,12 +60,114 @@ MODULES = {
         matplotlib.gridspec matplotlib.image matplotlib.legend matplotlib.lines matplotlib.markers
         matplotlib.patches matplotlib.path matplotlib.projections matplotlib.scale matplotlib.style
         matplotlib.text matplotlib.ticker matplotlib.transforms matplotlib.tri""",
-    "torch": """torch torch.nn torch.nn.functional torch.nn.init torch.nn.utils torch.optim
-        torch.optim.lr_scheduler torch.autograd torch.cuda torch.fft torch.linalg torch.special
-        torch.random torch.distributions torch.utils.data torch.utils.data.dataset torch.amp""",
+    # A trailing ** also walks the package's other public modules. Names listed first win when the
+    # same object is exported from several places.
+    "torch": """torch torch.nn torch.nn.functional torch.nn.init torch.nn.utils torch.nn.parallel
+        torch.nn.attention torch.optim torch.optim.lr_scheduler torch.optim.swa_utils torch.autograd
+        torch.autograd.functional torch.autograd.profiler torch.func torch.fft torch.linalg
+        torch.special torch.signal.windows torch.sparse torch.nested torch.masked torch.random
+        torch.distributions torch.distributions.constraints torch.distributions.transforms
+        torch.utils.data torch.utils.data.distributed torch.utils.checkpoint torch.utils.tensorboard
+        torch.utils.cpp_extension torch.utils.dlpack torch.amp torch.accelerator torch.cuda
+        torch.cuda.amp torch.cpu torch.mps torch.xpu torch.mtia torch.compiler torch.export torch.fx
+        torch.jit torch.onnx torch.profiler torch.hub torch.library torch.overrides torch.package
+        torch.futures torch.monitor torch.multiprocessing torch.testing torch.backends
+        torch.distributed torch.distributed.fsdp torch.distributed.tensor
+        torch.distributed.checkpoint torch.distributed.pipelining torch.distributed.rpc
+        torch.distributed.optim torch.distributed.elastic torch.ao.quantization torch.**""",
+    "torchvision": """torchvision torchvision.transforms.v2 torchvision.transforms.v2.functional
+        torchvision.transforms torchvision.transforms.functional torchvision.models
+        torchvision.models.detection torchvision.models.segmentation torchvision.models.video
+        torchvision.datasets torchvision.ops torchvision.io torchvision.utils
+        torchvision.tv_tensors torchvision.**""",
+    "torchaudio": """torchaudio torchaudio.functional torchaudio.transforms torchaudio.models
+        torchaudio.pipelines torchaudio.datasets torchaudio.**""",
+    "lightning": """lightning lightning.pytorch lightning.pytorch.callbacks lightning.pytorch.loggers
+        lightning.pytorch.profilers lightning.pytorch.strategies lightning.pytorch.tuner
+        lightning.fabric lightning.pytorch.** lightning.fabric.**""",
+    "torchmetrics": "torchmetrics torchmetrics.functional torchmetrics.**",
+    "timm": "timm timm.data timm.layers timm.loss timm.optim timm.scheduler timm.utils timm.models timm.**",
+    "einops": "einops einops.layers.torch einops.**",
+    "transformers": """transformers transformers.modeling_outputs transformers.cache_utils
+        transformers.generation transformers.trainer_utils transformers.utils
+        transformers.image_transforms transformers.image_utils transformers.audio_utils
+        transformers.activations transformers.optimization transformers.pytorch_utils
+        transformers.modeling_rope_utils transformers.masking_utils transformers.data
+        transformers.utils.logging transformers.utils.quantization_config""",
+    "datasets": "datasets datasets.features datasets.**",
+    "tokenizers": """tokenizers tokenizers.models tokenizers.normalizers tokenizers.pre_tokenizers
+        tokenizers.processors tokenizers.decoders tokenizers.trainers tokenizers.**""",
+    "accelerate": "accelerate accelerate.utils accelerate.**",
+    "peft": "peft peft.**",
+    "diffusers": """diffusers diffusers.schedulers diffusers.image_processor diffusers.loaders
+        diffusers.training_utils diffusers.utils diffusers.optimization""",
+    "huggingface_hub": "huggingface_hub huggingface_hub.utils huggingface_hub.**",
+    "safetensors": "safetensors safetensors.torch safetensors.numpy safetensors.**",
+    "evaluate": "evaluate evaluate.**",
+    "trl": "trl trl.**",
+    "sentence_transformers": """sentence_transformers sentence_transformers.util
+        sentence_transformers.losses sentence_transformers.evaluation
+        sentence_transformers.cross_encoder sentence_transformers.sparse_encoder
+        sentence_transformers.**""",
+    "tensorflow": "tensorflow tensorflow.**",
+    "keras": """keras keras.layers keras.ops keras.models keras.losses keras.metrics keras.optimizers
+        keras.callbacks keras.activations keras.initializers keras.regularizers keras.applications
+        keras.**""",
+    "jax": """jax jax.numpy jax.numpy.linalg jax.numpy.fft jax.random jax.nn jax.nn.initializers
+        jax.lax jax.lax.linalg jax.scipy jax.tree jax.tree_util jax.sharding jax.profiler jax.**""",
+    "flax": "flax flax.nnx flax.linen flax.**",
+    "optax": "optax optax.losses optax.schedules optax.contrib optax.**",
+    "xgboost": "xgboost xgboost.**",
+    "lightgbm": "lightgbm lightgbm.**",
+    "catboost": "catboost catboost.**",
+    "statsmodels": """statsmodels.api statsmodels.formula.api statsmodels.tsa.api
+        statsmodels.tsa.stattools statsmodels.stats.api statsmodels.graphics.api statsmodels.**""",
+    "imblearn": "imblearn imblearn.over_sampling imblearn.under_sampling imblearn.**",
+    "optuna": "optuna optuna.**",
+    "shap": "shap shap.explainers shap.plots shap.maskers shap.links shap.**",
+    "umap": "umap umap.plot umap.**",
+    "nltk": "nltk nltk.tokenize nltk.stem nltk.corpus nltk.tag nltk.chunk nltk.metrics nltk.util nltk.**",
+    "spacy": "spacy spacy.tokens spacy.matcher spacy.training spacy.pipeline spacy.displacy spacy.util spacy.**",
+    "skimage": "skimage skimage.**",
+    "cv2": "cv2 cv2.**",
+    "PIL": "PIL PIL.Image PIL.ImageDraw PIL.ImageFont PIL.ImageOps PIL.ImageFilter PIL.ImageEnhance PIL.**",
+    "onnx": "onnx onnx.helper onnx.checker onnx.numpy_helper onnx.shape_inference onnx.compose onnx.**",
+    "onnxruntime": "onnxruntime onnxruntime.quantization onnxruntime.**",
 }
+# Tests, command-line entry points, vendored code and generated internals are not reference material.
+EXCLUDE = re.compile(
+    r"\.(?:tests?|testing_utils|conftest|commands|cli|scripts|examples?|benchmarks?|dummy\w*|\w+_pb2?|\w+_pb2_grpc"
+    r"|sandbox|compat|third_party|_\w+)(?:\.|$)"
+    r"|^tensorflow\.(?:keras|raw_ops|python|core|compiler|lite|tsl|xla|include)(?:\.|$)"
+    r"|^(?:keras\.(?:src|legacy)|nltk\.app|nltk\.book|skimage\.data|statsmodels\.datasets|lightning\.(?:app|data))(?:\.|$)"
+    r"|^torch\.(?:contrib|include|bin|lib|share|utils\.(?:benchmark|bottleneck|model_dump|viz|hipify|data\.datapipes))(?:\.|$)"
+    r"|^onnxruntime\.(?:transformers|tools|datasets)(?:\.|$)|^onnx\.(?:reference\.ops|backend\.test)(?:\.|$)"
+    r"|^spacy\.lang\.|^jax\.(?:lib|extend\.mlir|experimental\.(?:mosaic|pallas|source_mapper))(?:\.|$)"
+    r"|^torch\.fx\.experimental\.(?:migrate_gradual_types|unification)(?:\.|$)|^torch\.distributed\.flight_recorder"
+    r"|^cv2\.(?:typing|utils|gapi|misc|mat_wrapper)(?:\.|$)")
+# These expose a public facade over code that lives elsewhere in the package.
+FACADES = {"torch", "tensorflow", "keras", "jax", "cv2", "PIL", "catboost", "onnx", "tokenizers"}
+# TensorFlow and Keras generate their public modules, and list all of them as attributes.
+GENERATED = {"tensorflow", "keras"}
+DISTRIBUTION = {"sklearn": "scikit-learn", "imblearn": "imbalanced-learn", "umap": "umap-learn",
+                "skimage": "scikit-image", "PIL": "pillow", "sentence_transformers": "sentence-transformers",
+                "cv2": ("opencv-python", "opencv-python-headless", "opencv-contrib-python",
+                        "opencv-contrib-python-headless")}
 LABELS = dict(python="Python", numpy="NumPy", pandas="pandas", sklearn="scikit-learn",
-              scipy="SciPy", seaborn="seaborn", matplotlib="Matplotlib", torch="PyTorch")
+              scipy="SciPy", seaborn="seaborn", matplotlib="Matplotlib", torch="PyTorch",
+              torchvision="torchvision", torchaudio="torchaudio", lightning="Lightning",
+              torchmetrics="TorchMetrics", timm="timm", einops="einops", transformers="Transformers",
+              datasets="Datasets", tokenizers="Tokenizers", accelerate="Accelerate", peft="PEFT",
+              diffusers="Diffusers", huggingface_hub="Hugging Face Hub", safetensors="safetensors",
+              evaluate="Evaluate", trl="TRL", sentence_transformers="Sentence Transformers",
+              tensorflow="TensorFlow", keras="Keras", jax="JAX", flax="Flax", optax="Optax",
+              xgboost="XGBoost", lightgbm="LightGBM", catboost="CatBoost", statsmodels="statsmodels",
+              imblearn="imbalanced-learn", optuna="Optuna", shap="SHAP", umap="UMAP", nltk="NLTK",
+              spacy="spaCy", skimage="scikit-image", cv2="OpenCV", PIL="Pillow", onnx="ONNX",
+              onnxruntime="ONNX Runtime")
+# The original packs list inherited members under every class. The AI/ML packs record base classes
+# instead, because thousands of models inherit the same hundred methods.
+FLAT = {"python", "numpy", "pandas", "sklearn", "scipy", "seaborn", "matplotlib"}
 DISPATCH = {
     "pandas.DataFrame.": "df.", "pandas.Series.": "s.", "numpy.ndarray.": "arr.",
     "numpy.random.Generator.": "rng.", "matplotlib.axes.Axes.": "ax.",
@@ -71,7 +180,8 @@ DISPATCH = {
 }
 PREFIX = {"builtins.": "", "numpy.": "np.", "pandas.": "pd.", "seaborn.": "sns.",
           "matplotlib.pyplot.": "plt.", "scipy.stats.": "stats.", "torch.nn.functional.": "F.",
-          "torch.nn.": "nn."}
+          "torch.nn.": "nn.", "tensorflow.": "tf.", "jax.numpy.": "jnp.", "xgboost.": "xgb.",
+          "lightgbm.": "lgb.", "statsmodels.api.": "sm.", "flax.nnx.": "nnx.", "flax.linen.": "nn."}
 INDEXING = {"pandas.DataFrame.loc": "[rows, columns]", "pandas.DataFrame.iloc": "[rows, columns]",
             "pandas.DataFrame.at": "[row, column]", "pandas.DataFrame.iat": "[row, column]",
             "pandas.Series.loc": "[label]", "pandas.Series.iloc": "[position]",
@@ -122,7 +232,7 @@ def header_signatures(doc, leaf, display):
     return "\n".join(found)
 
 
-def signature(obj, name, doc):
+def signature(obj, name, doc, method=False):
     display = call_name(name)
     if name in INDEXING:
         return display + INDEXING[name]
@@ -132,7 +242,7 @@ def signature(obj, name, doc):
     try:
         sig = inspect.signature(obj)
         params = list(sig.parameters.values())
-        if any(name.startswith(key) for key in DISPATCH) and params and params[0].name in {"self", "cls"}:
+        if (method or any(name.startswith(key) for key in DISPATCH)) and params and params[0].name in {"self", "cls"}:
             params = params[1:]
         bare = sig.replace(parameters=[p.replace(annotation=inspect.Parameter.empty) for p in params],
                            return_annotation=inspect.Signature.empty)
@@ -147,9 +257,35 @@ def signature(obj, name, doc):
 
 def doctext(obj):
     try:
-        return inspect.getdoc(obj) or ""
-    except (AttributeError, TypeError, ValueError):
+        doc = inspect.getdoc(obj)
+    except Exception:
         return ""
+    return doc if isinstance(doc, str) else ""
+
+
+def opencv_doc(doc):
+    """Turn OpenCV's Doxygen comments into the sections used by the other packages."""
+    out, params, returns = [], [], []
+    target = out
+    for line in doc.splitlines():
+        if not out and re.match(r"\w+\(.*\) -> ", line):
+            continue  # The signature has its own place on the page.
+        line = re.sub(r"^\.\s?", "", line)
+        found = re.match(r"\s*@(param|return|returns)(?:\[\w+\])?\s+(.*)", line)
+        if found:
+            target = params if found[1] == "param" else returns
+            name, _, text = found[2].partition(" ")
+            target.append(f"    {name}: {text}" if target is params else "    " + found[2])
+        elif target is not out and not line.strip():
+            target = out
+        else:
+            line = re.sub(r"@(?:brief|note|ref|sa|see|b|c|p)\s+", "", line)
+            target.append("        " + line.strip() if target is not out else line)
+    if params:
+        out += ["", "Args:", *params]
+    if returns:
+        out += ["", "Returns:", *returns]
+    return "\n".join(out).strip()
 
 
 def synopsis(doc):
@@ -166,32 +302,40 @@ class Pack:
         self.rows = {}
         self.docs = {}
         self.missing = []
+        self.aliases = {}
+        self.seen = {}
+        self.classes = []
 
-    def add(self, name, sig, doc, summary=None, tags="", url=None, *, kind="symbol"):
-        if not doc or not doc.strip() or not name or name in self.rows:
+    def add(self, name, sig, doc, summary=None, tags="", url=None, *, kind="symbol", bare=False):
+        doc = (doc or "").strip()
+        if not name or name in self.rows or not (doc or bare):
             return
-        doc = doc.strip()
         if name in self.usage:
             doc += "\n\nQuick example\n-------------\n" + self.usage[name]
         # Store repeated inherited method docs once even if hundreds of estimators expose them.
         did = self.docs.setdefault(doc, len(self.docs))
         self.rows[name] = [name, sig, synopsis(doc) if summary is None else summary, did, tags, url, kind]
 
-    def add_obj(self, name, obj, kind=None):
+    def add_obj(self, name, obj, kind=None, bare=False):
         doc = doctext(obj)
-        if doc:
+        if doc or bare:
             try:
-                form = signature(obj, name, doc)
-            except (TypeError, ValueError, AttributeError, RuntimeError, RecursionError):
+                form = signature(obj, name, doc, kind == "method" and self.key not in FLAT)
+            except Exception:
                 form = ""
+            if self.key == "cv2":
+                bare = True  # Many methods come with a signature and no description.
+                doc = opencv_doc(doc)
             if kind is None:
                 if inspect.isclass(obj):
                     kind = "class"
                 elif inspect.isroutine(obj) or type(obj).__name__ == "ufunc":
                     kind = "function"
+                elif self.key not in FLAT and callable(obj) and hasattr(obj, "__name__"):
+                    kind = "function"  # JAX and others wrap functions in callable objects.
                 else:
                     kind = "callable" if callable(obj) else "attribute"
-            self.add(name, form, doc, kind=kind)
+            self.add(name, form, doc, kind=kind, bare=bare)
 
     def members(self, cls, parent):
         for key in dir(cls):
@@ -252,14 +396,206 @@ class Pack:
             except (TypeError, AttributeError, ValueError, RuntimeError, ImportError, OSError, RecursionError):
                 continue
 
+    def walk(self, modname):
+        """Index a module and return its public child modules."""
+        try:
+            if self.key in GENERATED:
+                # Importing tensorflow.distribute by name would load its private implementation.
+                mod = importlib.import_module(self.key)
+                for part in modname.split(".")[1:]:
+                    mod = getattr(mod, part)
+            else:
+                mod = importlib.import_module(modname)
+        except Exception as exc:
+            mod = sys.modules.get(modname.rpartition(".")[0])
+            mod = getattr(mod, modname.rpartition(".")[2], None)
+            if not isinstance(mod, types.ModuleType):
+                # Optional integrations are expected to be absent from most environments.
+                self.missing.append(f"{modname} ({type(exc).__name__})")
+                return []
+        if modname in self.seen:
+            return self.seen[modname]
+        exports = getattr(mod, "__all__", None)
+        if not isinstance(exports, (list, tuple, set)) or not exports:
+            exports = None
+        listed = modname in MODULES[self.key].split()
+        children = set()
+        found, extras = [], []
+        # Lazy packages may omit names from __all__, and some list names that they cannot provide.
+        names = {key for key in exports or dir(mod) if isinstance(key, str)}
+        # Even PyTorch's __all__ leaves out a few public functions, such as torch.unique.
+        more = set(dir(mod)) - names if exports and listed else set()
+        for key in sorted(names | more):
+            if key.startswith("_") or key in SKIP:
+                continue
+            try:
+                obj = getattr(mod, key)
+            except Exception:
+                continue
+            if isinstance(obj, types.ModuleType):
+                continue
+            origin = getattr(obj, "__module__", "") or ""
+            if origin == "builtins" and not hasattr(builtins, key):
+                origin = ""  # Extension types often report no module of their own.
+            if not isinstance(origin, str) or not callable(obj) or type(obj).__name__ == "DummyObject":
+                continue
+            if origin.startswith("typing") or isinstance(obj, types.GenericAlias):
+                continue
+            if exports is None or key in more:
+                inside = self.key if listed or self.key in FACADES else modname
+                if origin and not (origin == inside or origin.startswith((inside + ".", "_" + inside))):
+                    continue
+            elif origin.split(".")[0] in sys.stdlib_module_names and not inspect.isbuiltin(obj):
+                continue
+            if key not in more:
+                found.append((modname + "." + key, obj, exports is not None))
+            elif doctext(obj):
+                extras.append((modname + "." + key, obj, False))
+        for key, obj in list(vars(mod).items()):
+            try:
+                real = getattr(obj, "__name__", "") if isinstance(obj, types.ModuleType) else ""
+            except Exception:
+                continue  # A lazy module for an optional integration.
+            if not key.startswith("_") and isinstance(real, str) and real.split(".")[0] == self.key:
+                name = modname + "." + key
+                if real == name or self.key in GENERATED and "._" in real:
+                    children.add(name)
+                elif not real.startswith(name) and real != self.key:
+                    self.aliases.setdefault(name, real)
+        if self.key not in GENERATED:
+            path = getattr(mod, "__path__", None)
+            for info in pkgutil.iter_modules(path if type(path).__name__ in ("list", "_NamespacePath") else []):
+                children.add(modname + "." + info.name)
+        children = sorted(name for name in children if not EXCLUDE.search(name))
+        self.seen[modname] = children
+        self.found.append((modname, doctext(mod), 0 if listed else 2, found))
+        if extras:
+            self.found.append((modname, "", 1, extras))
+        return children
+
+    def package(self, specs):
+        """Index a package once per public object, noting where each one is really defined."""
+        self.found = []
+        for spec in specs:
+            queue = [spec.removesuffix(".**")]
+            while queue:
+                modname = queue.pop(0)
+                try:
+                    children = self.walk(modname)
+                except Exception as exc:  # Lazy modules can fail on any attribute access.
+                    self.missing.append(f"{modname} ({type(exc).__name__})")
+                    continue
+                if spec.endswith(".**"):
+                    queue += children
+        # Shallow modules first, so torch.optim.Adam wins over torch.optim.adam.Adam.
+        order = sorted(self.found, key=lambda item: (item[2], item[0].count(".") if item[2] == 2 else 0))
+        public, classes = {}, []
+        for modname, doc, rank, found in order:
+            self.add(modname, modname, doc, kind="module", bare=True)
+            for name, obj, exported in found:
+                canonical = public.get(id(obj))
+                if canonical and not (rank == 0 and not inspect.isclass(obj)):
+                    if canonical != name:
+                        self.aliases.setdefault(name, canonical)
+                    continue
+                before = len(self.rows)
+                self.add_obj(name, obj, bare=inspect.isclass(obj) or exported)
+                if len(self.rows) == before:
+                    continue
+                public.setdefault(id(obj), name)
+                path = f"{getattr(obj, '__module__', '')}.{getattr(obj, '__qualname__', '')}"
+                if path != name and path.split(".")[0] in MODULES and "<" not in path:
+                    self.aliases.setdefault(path, name)
+                if inspect.isclass(obj):
+                    classes.append((name, obj))
+        for name, cls in classes:
+            if type(cls).__name__ == "tensortype":  # torch.FloatTensor and other legacy names.
+                self.rows[name].append(["torch.Tensor"])
+            else:
+                self.own_members(name, cls, public)
+        # An undocumented module is only worth a page when it leads somewhere.
+        parents = {name.rpartition(".")[0] for name, row in self.rows.items() if row[6] != "module"}
+        used = {".".join(parts[:i + 1]) for parts in map(lambda n: n.split("."), parents) for i in range(len(parts))}
+        docs = list(self.docs)
+        for name in [n for n, row in self.rows.items() if row[6] == "module" and n not in used and not docs[row[3]]]:
+            del self.rows[name]
+
+    def own_members(self, name, cls, public):
+        bases, folded = [], [cls]
+        mro = inspect.getmro(cls)[1:]
+        inherited = {part for base in mro if id(base) in public for part in inspect.getmro(base)[1:]}
+        for base in mro:
+            path = f"{base.__module__}.{base.__qualname__}"
+            root = path.split(".")[0]
+            if base is object or root in ("typing", "abc"):
+                continue
+            if id(base) in public:
+                bases.append(public[id(base)])
+            elif base in inherited:
+                continue  # Listed under a public base class already.
+            elif root == self.key:
+                folded.append(base)  # Private helpers such as _ConvNd document public behavior.
+            elif root in MODULES or root in sys.stdlib_module_names:
+                bases.append(path)
+        if bases:
+            self.rows[name].append(bases)
+        for owner in folded:
+            for key, raw in list(vars(owner).items()):
+                if key.startswith("_") or key in SKIP:
+                    continue
+                if isinstance(raw, (classmethod, staticmethod)):
+                    raw = getattr(cls, key, raw)
+                if inspect.isroutine(raw) or callable(raw) and not inspect.isclass(raw) and hasattr(raw, "__name__"):
+                    kind = "method"
+                elif inspect.isdatadescriptor(raw):
+                    kind = "attribute"
+                else:
+                    continue
+                self.add_obj(name + "." + key, raw, kind)
+
     def write(self, root, version, kind="docstrings"):
         rows = sorted(self.rows.values(), key=lambda a: a[0].lower())
         packed(root / (self.key + ".index.gz"), rows)
         bodies = list(self.docs)
         for i in range(0, len(bodies), CHUNK):
             packed(root / f"{self.key}.doc.{i // CHUNK}.gz", bodies[i:i + CHUNK])
+        if self.aliases:
+            names = {k: v for k, v in sorted(self.aliases.items()) if k not in self.rows}
+            packed(root / (self.key + ".alias.gz"), names)
         return dict(id=self.key, label=LABELS[self.key], version=version, count=len(rows),
-                    kind=kind, chunk=CHUNK, skippedModules=self.missing)
+                    kind=kind, chunk=CHUNK, aliases=bool(self.aliases), skippedModules=self.missing)
+
+
+def installed_version(key):
+    if key == "python":
+        return platform.python_version()
+    names = DISTRIBUTION.get(key, key)
+    for name in (names,) if isinstance(names, str) else names:
+        try:
+            return importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+    raise importlib.metadata.PackageNotFoundError(key)
+
+
+def separately(key, out):
+    """Index one library in its own process, so that a crash or conflict cannot stop the rest."""
+    part = out / ("part-" + key)
+    command = [sys.executable, "-I", "-u", __file__, "--out", str(part), "--only", key]
+    run = subprocess.run(command, capture_output=True, text=True, errors="replace")
+    try:
+        manifest = json.loads((part / "catalog.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        reason = (run.stderr.strip().splitlines() or ["no output"])[-1][:200]
+        print(f"Skipped {LABELS[key]} ({reason}).", flush=True)
+        shutil.rmtree(part, ignore_errors=True)
+        return []
+    for file in part.glob("*.gz"):
+        file.replace(out / file.name)
+    shutil.rmtree(part, ignore_errors=True)
+    for pack in manifest["packs"]:
+        print(f"{pack['label']} {pack['version']}: {pack['count']:,} entries.", flush=True)
+    return manifest["packs"]
 
 
 def pandas_extras(pack):
@@ -311,53 +647,61 @@ def language(pack, cards):
         pack.add("Python: " + name, "", body, name, topic.replace("-", " "), kind="syntax")
 
 
+def index(key, out, cards):
+    pack = Pack(key, cards["usage"])
+    version = installed_version(key)
+    if key == "python":
+        language(pack, cards)
+    else:
+        importlib.import_module(key)
+    if key in FLAT:
+        for module in MODULES[key].split():
+            pack.module(module)
+    else:
+        pack.package(MODULES[key].split())
+    if key == "pandas":
+        pandas_extras(pack)
+    for name, (form, blurb, example, tags) in cards["constants"].items():
+        lib, attr = name.split(".")
+        if lib == key and hasattr(importlib.import_module(lib), attr):
+            pack.add(name, form, blurb + "\n\nExamples\n--------\n" + example, blurb, tags, kind="constant")
+    if key == "torch":
+        # Hand-written examples are easier to scan than the reference text for the core API.
+        for name, form, blurb, example in cards["torch"]:
+            row = pack.rows.get(name)
+            if row and name not in cards["usage"]:
+                body = list(pack.docs)[row[3]] + "\n\nQuick example\n-------------\n" + example
+                row[3] = pack.docs.setdefault(body, len(pack.docs))
+    for name, tags in cards["keywords"].items():
+        if name in pack.rows:
+            pack.rows[name][4] = tags
+    return pack.write(out, version) if pack.rows else None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--bundled", action="store_true")
     parser.add_argument("--only", nargs="+", choices=tuple(MODULES))
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     warnings.simplefilter("ignore")
-    os.environ.setdefault("MPLBACKEND", "Agg")
-    cards = json.loads(STARTER.read_text(encoding="utf-8"))
-    manifest = {"schema": 1, "packs": [], "unavailable": []}
-    for key in args.only or MODULES:
-        pack = Pack(key, cards["usage"])
-        try:
-            if key == "python":
-                version = platform.python_version()
-            else:
-                version = importlib.metadata.version("scikit-learn" if key == "sklearn" else key)
-                importlib.import_module(key)
-        except (ImportError, OSError, AttributeError, RuntimeError, ValueError) as exc:
-            manifest["unavailable"].append(key)
-            if key == "torch" and args.bundled:
-                for name, form, blurb, example in cards["torch"]:
-                    doc = blurb + "\n\nExamples\n--------\n" + example
-                    kind = "method" if name.startswith("torch.Tensor.") else "function"
-                    if name.rsplit(".", 1)[-1][0].isupper() or name == "torch.no_grad":
-                        kind = "class"
-                    pack.add(name, form, doc, blurb, "", f"https://docs.pytorch.org/docs/2.9/generated/{name}.html", kind=kind)
-                manifest["packs"].append(pack.write(args.out, "2.9", "starter"))
-            print(f"Skipped {LABELS[key]} ({type(exc).__name__}).", flush=True)
-            continue
-        if key == "python":
-            language(pack, cards)
-        for module in MODULES[key].split():
-            pack.module(module)
-        if key == "pandas":
-            pandas_extras(pack)
-        for name, (form, blurb, example, tags) in cards["constants"].items():
-            lib, attr = name.split(".")
-            if lib == key and hasattr(importlib.import_module(lib), attr):
-                pack.add(name, form, blurb + "\n\nExamples\n--------\n" + example, blurb, tags, kind="constant")
-        for name, tags in cards["keywords"].items():
-            if name in pack.rows:
-                pack.rows[name][4] = tags
-        if pack.rows:
-            manifest["packs"].append(pack.write(args.out, version))
-            print(f"{LABELS[key]} {version}: {len(pack.rows):,} entries.", flush=True)
+    for name, value in dict(MPLBACKEND="Agg", TF_CPP_MIN_LOG_LEVEL="3", CUDA_VISIBLE_DEVICES="-1",
+                            JAX_PLATFORMS="cpu", HF_HUB_OFFLINE="1", TQDM_DISABLE="1",
+                            TOKENIZERS_PARALLELISM="false").items():
+        os.environ.setdefault(name, value)
+    keys = args.only or list(MODULES)
+    present = [key for key in keys if key == "python" or importlib.util.find_spec(key)]
+    manifest = {"schema": 1, "packs": [], "unavailable": [key for key in keys if key not in present]}
+    if len(keys) == 1:
+        cards = json.loads(STARTER.read_text(encoding="utf-8"))
+        for key in present:
+            pack = index(key, args.out, cards)
+            if pack:
+                manifest["packs"].append(pack)
+    else:
+        with ThreadPoolExecutor(min(3, os.cpu_count() or 1)) as pool:
+            for packs in pool.map(lambda key: separately(key, args.out), present):
+                manifest["packs"] += packs
     if not manifest["packs"]:
         raise SystemExit("Could not index any reference modules.")
     (args.out / "catalog.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")

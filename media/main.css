@@ -24,6 +24,11 @@ body {
 	color: var(--vscode-foreground); border-color: var(--vscode-focusBorder); font-weight: 600;
 }
 .shelf-nav button:focus-visible, #main:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+.shelf-tools, .shelf-tools [role="toolbar"] { display: flex; align-items: center; gap: .7em; }
+.shelf-tools [role="toolbar"] { gap: 2px; }
+.shelf-nav [data-go] { min-width: 24px; border-radius: 4px; color: var(--vscode-foreground); font-size: 1.1em; }
+.shelf-nav [data-go]:hover:enabled { background: var(--vscode-toolbar-hoverBackground); }
+.shelf-nav [data-go]:disabled { opacity: .35; cursor: default; }
 .shelf-nav #new-search { color: var(--vscode-textLink-foreground); }
 pre.shiki {
 	background: none !important;
@@ -86,18 +91,27 @@ ol {
 	word-break: break-word; overflow-wrap: anywhere;
 }
 .ref-path { font-family: var(--vscode-editor-font-family); overflow-wrap: anywhere; }
+.ref-path button { font-family: inherit; }
+.ref-bases { margin: .5em 0; color: var(--vscode-descriptionForeground); }
+.ref-count { color: var(--vscode-descriptionForeground); font-weight: 400; }
+.ref-members { list-style: none; margin: .3em 0; padding: 0; }
+.ref-members li { padding: .18em 0; overflow-wrap: anywhere; }
+.ref-members button, .ref-names button { font-family: var(--vscode-editor-font-family); text-align: start; }
+.ref-members span { margin-inline-start: .7em; color: var(--vscode-descriptionForeground); }
+.ref-names button { min-width: 0; overflow-wrap: anywhere; }
+.ref-names { display: flex; flex-wrap: wrap; gap: .25em .9em; margin: .3em 0; }
 .ref-owner, .ref-card .ref-owner-link {
 	color: var(--vscode-symbolIcon-classForeground, var(--vscode-foreground)); font-weight: 750;
 }
 .ref-member { color: var(--vscode-foreground); font-weight: 600; }
 .ref-dot { color: var(--vscode-descriptionForeground); }
-.ref-card button, .ref-empty button, .ref-back {
+.ref-card button, .ref-empty button {
 	font: inherit; color: var(--vscode-textLink-foreground); background: transparent;
 	border: 0; padding: 0; cursor: pointer;
 }
 .ref-card .ref-owner-link, .ref-card .ref-param-link { display: inline; overflow-wrap: anywhere; }
-.ref-card button:hover, .ref-empty button:hover, .ref-back:hover { text-decoration: underline; }
-.ref-card :focus-visible, .ref-empty :focus-visible, .ref-back:focus-visible {
+.ref-card button:hover, .ref-empty button:hover { text-decoration: underline; }
+.ref-card :focus-visible, .ref-empty :focus-visible {
 	outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px;
 }
 .ref-signature, .ref-example {
@@ -132,6 +146,5 @@ ol {
 	background: var(--vscode-editor-findMatchHighlightBackground, var(--vscode-textCodeBlock-background));
 	border-inline-start-color: var(--vscode-focusBorder);
 }
-#main > .ref-back { padding: 0; margin: 0 12px .5em; }
 .vscode-high-contrast .ref-jumps button, .vscode-high-contrast-light .ref-jumps button,
 .vscode-high-contrast .ref-kind, .vscode-high-contrast-light .ref-kind { border: 1px solid var(--vscode-contrastBorder); }

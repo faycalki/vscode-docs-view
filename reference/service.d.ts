@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 
-export interface ReferencePage {name: string; html: string; owner?: string; parameter?: string;}
+export interface ReferencePage {name: string; html: string; owner?: string; parent?: string; parameter?: string;}
 export interface Reference {
   at(document: vscode.TextDocument, position: vscode.Position, token: vscode.CancellationToken): Promise<ReferencePage | null>;
   named(name: string): Promise<ReferencePage | null>;

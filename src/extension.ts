@@ -33,5 +33,9 @@ export function activate(context: vscode.ExtensionContext) {
 		vscode.commands.registerCommand('pythonSyntaxShelf.documentationView.unpin', () => {
 			provider.unpin();
 		}));
+	context.subscriptions.push(
+		vscode.commands.registerCommand('pythonSyntaxShelf.goBack', () => provider.goBack()),
+		vscode.commands.registerCommand('pythonSyntaxShelf.goForward', () => provider.goForward()),
+		vscode.commands.registerCommand('pythonSyntaxShelf.goUp', () => provider.goUp()));
 	provider.revealAutomatically();
 }
