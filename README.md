@@ -55,7 +55,7 @@ Guides come from each project's own documentation source at the bundled version.
 - On a function or class, read **Guides and tutorials** for the pages that explain or use it.
 - On a library such as `torch`, open **PyTorch documentation** or **PyTorch Tutorials** and browse by section.
 
-Functions and classes named in a guide or a docstring are links. Formulas are drawn as math in VS Code 1.82 or later. The text, code and formulas work offline. Pictures in guides load from the project's GitHub repository.
+Functions and classes named in a guide or a docstring are links. Links that open in the view are purple, with a dotted underline in running text. Links that open a website in your browser are blue, with a solid underline and a ↗ arrow. The exact colors come from your theme. Formulas are drawn as math in VS Code 1.82 or later. The text, code and formulas work offline. Pictures in guides load from the project's GitHub repository.
 
 The official text always comes first. The line under the tabs says where a page comes from:
 

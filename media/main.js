@@ -39,6 +39,9 @@
   }
   let currentName, currentId, lastBody, lastHover, lastParameter;
   const positions = new Map();
+  DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+    if (node.nodeName === 'A' && /^https?:/.test(node.getAttribute('href')) && !node.title) node.title = 'Open ' + node.hostname + ' in your browser';
+  });
   const clean = (html, images) =>
     DOMPurify.sanitize(html, { USE_PROFILES: { html: true, mathMl: true }, FORBID_TAGS: images === false ? ['img'] : [] });
 
