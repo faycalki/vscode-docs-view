@@ -5,7 +5,21 @@ body {
 
 	font-size: 12px;
 	line-height: 17px;
+
+	/* Links that stay in this view. Links to the web keep the usual link color. */
+	--shelf-page-link: var(--vscode-symbolIcon-functionForeground, var(--vscode-textLink-foreground));
 }
+a[data-ref-open], a[href^="#"] {
+	color: var(--shelf-page-link); text-decoration: underline dotted; text-underline-offset: 2px;
+}
+a[data-ref-open]:hover, a[href^="#"]:hover { text-decoration-style: solid; }
+a code { color: inherit; text-decoration: none; }
+a[href^="http"], a[href^="mailto:"] {
+	color: var(--vscode-textLink-foreground); text-decoration: underline; text-underline-offset: 2px;
+}
+/* FE0E keeps the arrow from turning into an emoji. Screen readers get the text after the slash. */
+a[href^="http"]::after { content: "\202f\2197\fe0e" / " (web)"; font-size: .85em; }
+a[href^="http"]:has(> img:only-child)::after { content: none; }
 .shelf-nav {
 	position: sticky; top: 0; z-index: 1;
 	background: var(--vscode-sideBar-background, var(--vscode-editor-background));
@@ -29,7 +43,7 @@ body {
 .shelf-nav [data-go] { min-width: 24px; border-radius: 4px; color: var(--vscode-foreground); font-size: 1.1em; }
 .shelf-nav [data-go]:hover:enabled { background: var(--vscode-toolbar-hoverBackground); }
 .shelf-nav [data-go]:disabled { opacity: .35; cursor: default; }
-.shelf-nav #new-search { color: var(--vscode-textLink-foreground); }
+.shelf-nav #new-search { color: var(--shelf-page-link); }
 pre.shiki {
 	background: none !important;
 }
@@ -106,7 +120,7 @@ ol {
 .ref-member { color: var(--vscode-foreground); font-weight: 600; }
 .ref-dot { color: var(--vscode-descriptionForeground); }
 .ref-card button, .ref-empty button {
-	font: inherit; color: var(--vscode-textLink-foreground); background: transparent;
+	font: inherit; color: var(--shelf-page-link); background: transparent;
 	border: 0; padding: 0; cursor: pointer;
 }
 .ref-card .ref-owner-link, .ref-card .ref-param-link { display: inline; overflow-wrap: anywhere; }
@@ -160,7 +174,6 @@ ol {
 	border-inline-start: 3px solid var(--vscode-textBlockQuote-border, var(--vscode-focusBorder));
 }
 .ref-markdown img { max-width: 100%; height: auto; }
-.ref-markdown a code { color: inherit; }
 .ref-table { overflow-x: auto; }
 .ref-markdown table { border-collapse: collapse; overflow-wrap: normal; }
 .ref-markdown :is(th, td) { padding: .3em .6em; text-align: start; vertical-align: top; border: 1px solid var(--vscode-widget-border, var(--vscode-sideBarSectionHeader-border)); }
@@ -173,7 +186,6 @@ ol {
 	background: var(--vscode-editor-findMatchHighlightBackground, var(--vscode-textCodeBlock-background));
 }
 .ref-card .ref-signature [data-param] { color: var(--vscode-symbolIcon-variableForeground, inherit); }
-.ref-outline a { color: var(--vscode-textLink-foreground); }
 .ref-definition dd > :first-child { margin-top: 0; }
 .ref-definition dd > :last-child { margin-bottom: 0; }
 .ref-markdown .ref-definition dd { white-space: normal; }

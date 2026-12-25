@@ -1,5 +1,9 @@
 # Change Log
 
+## 0.6.1 — Web links stand apart
+
+- Links to websites are easy to tell from links that open another page in the view. Web links are blue with a solid underline and a ↗ arrow, and hovering over one shows the site it opens. Links within the view are purple, with a dotted underline in running text. The exact colors come from your theme.
+
 ## 0.6.0 — Official documentation first
 
 - Official website text now replaces the built-in docstring wherever it exists. Docstrings appear only for names that the website does not cover, or for arguments that it leaves out. The top of each page says which one you are reading.
