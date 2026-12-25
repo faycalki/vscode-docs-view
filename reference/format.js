@@ -568,6 +568,9 @@ function formatEntry(entry, body, catalog, related = {}) {
         .join('') +
       '</ul></details>'
     : '';
+  // The list of members folds only when the page of the website already has most of them.
+  const members = (catalog.children.get(entry.name) || []).filter((e) => e.kind !== 'module');
+  const listed = Boolean(home) && members.filter((e) => details.includes('data-ref-open="' + e.name + '"')).length > members.length / 3;
   const tag = kindLabels[entry.kind] || 'Reference';
   const title = '<h2 class="ref-heading">' + heading + '</h2>';
   const canonical = entry.topic
@@ -603,7 +606,7 @@ function formatEntry(entry, body, catalog, related = {}) {
     nav +
     details +
     guides +
-    contents(entry, catalog, Boolean(home)) +
+    contents(entry, catalog, listed) +
     '</section>';
   return { name: entry.name, owner: owner?.link, parent: catalog.parentOf(entry), html };
 }

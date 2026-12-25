@@ -356,6 +356,8 @@ test('official pages keep parameter rows, section shortcuts and clickable argume
   }
   assert.match((await show('spacy.load')).html, /data-section-jump="\d+">Examples</);
   assert.match((await show('PIL.Image')).html, /· Official documentation<[^]*module provides a class with the same name/);
+  assert.match((await show('keras.layers')).html, /data-section="Classes" open>/);
+  assert.match((await show('torch.nn.functional')).html, /data-section="Functions">/);
   assert.match((await show('torch.nn.functional')).html, /<code>relu<\/code><\/a> <span class="ref-about">/);
 });
 
