@@ -1,5 +1,18 @@
 # Change Log
 
+## 0.6.0 — Official documentation first
+
+- Official website text now replaces the built-in docstring wherever it exists. Docstrings appear only for names that the website does not cover, or for arguments that it leaves out. The top of each page says which one you are reading.
+- Python's standard library shows the text and signatures of docs.python.org, with the library reference, tutorial, how-tos and language reference. This covers most of its entries, including inherited methods.
+- Module pages such as `torch.nn.functional`, `PIL.Image` and `keras.layers` open with the project's own page, with a summary next to each function.
+- Argument highlighting works on every kind of page. Official pages for spaCy, CatBoost and Pillow have parameter rows, clickable signatures and section buttons again.
+- If an argument has no entry of its own, the passage that explains it is highlighted. Arguments described only by a base class show that description.
+- More docstring styles have parameter rows: Sphinx fields (NLTK), Doxygen (OpenCV), bullet lists and Matplotlib property lists.
+- Fixed parameters that went missing in 0.5.0 when a description contained its own example, as in `fastica` and `contour`.
+- Cursor lookup follows names assigned from a call that spans several lines.
+- Long guides have an "On this page" outline.
+- Added the Keras API guide pages.
+
 ## 0.5.0 — AI/ML libraries and page navigation
 
 - Added full offline references for PyTorch and 37 more AI/ML libraries, including TensorFlow, Keras, JAX, the Hugging Face stack, XGBoost, LightGBM, spaCy and OpenCV. The catalog grew from 35,094 to 96,226 entries.

@@ -10,7 +10,8 @@ const esc = (value) =>
 const unesc = (value) =>
   value.replace(/&(amp|lt|gt|quot|#39);/g, (_, name) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[name]);
 
-function markedCode(source, params = new Set()) {
+// Parameters with a description open it. The others can still be highlighted.
+function markedCode(source, params = new Set(), names = params) {
   let end = 0,
     out = '';
   const tokens = /#.*$|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|\b\d+(?:\.\d+)?\b|[A-Za-z_]\w*/gm;
@@ -27,6 +28,7 @@ function markedCode(source, params = new Set()) {
         '">' +
         esc(t) +
         '</button>';
+    else if (names.has(t)) out += '<span data-param="' + esc(t) + '">' + esc(t) + '</span>';
     else {
       const category =
         t[0] === '#'
@@ -114,8 +116,20 @@ function markdown(source, catalog) {
     .replace(/\ue007(\d+)\ue008/g, (_, n) => formulas[n]);
 }
 
+// Split Markdown at its main headings, so that each part can fold like the sections of a docstring.
+function markdownSections(source, catalog) {
+  const parts = [{ title: '', raw: '' }];
+  for (const token of marked.lexer(source)) {
+    if (token.type === 'heading' && token.depth <= 2) {
+      const anchor = /data-anchor="([^"]*)"/.exec(token.text)?.[1];
+      parts.push({ title: unesc(token.text.replace(/<[^>]*>|`|\*\*/g, '')).trim(), anchor, raw: '' });
+    } else parts[parts.length - 1].raw += token.raw;
+  }
+  return parts.map(({ title, anchor, raw }) => ({ title, anchor: anchor || slug(title), html: markdown(raw, catalog) }));
+}
+
 // The label is HTML.
 const link = (target, label, title) =>
   '<a href="#" data-ref-open="' + esc(target) + '" title="Open ' + esc(title) + '">' + label + '</a>';
 
-module.exports = { esc, link, markdown, markedCode, math };
+module.exports = { esc, link, markdown, markdownSections, markedCode, math };

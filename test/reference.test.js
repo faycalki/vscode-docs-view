@@ -289,7 +289,7 @@ const show = async (name) => {
 test('every AI and ML library brings its official guides, reachable from the library and back', async () => {
   const libraries = new Set(c.packs.filter((p) => p.kind === 'guides').map((p) => p.library));
   const documented = c.packs.filter((p) => p.kind !== 'guides' && !libraries.has(p.id)).map((p) => p.id);
-  assert.deepEqual(documented.sort(), ['matplotlib', 'numpy', 'pandas', 'python', 'scipy', 'seaborn', 'sklearn']);
+  assert.deepEqual(documented.sort(), ['matplotlib', 'numpy', 'pandas', 'scipy', 'seaborn', 'sklearn']);
   const guides = c.entries.filter((e) => e.guide);
   assert.ok(guides.length > 4500, guides.length);
   assert.match((await show('torch')).html, /data-ref-open="torch_tutorials:"/);
@@ -307,14 +307,83 @@ test('every AI and ML library brings its official guides, reachable from the lib
   assert.ok(c.search('fine-tune bert').entries.some((e) => e.guide));
 });
 
-test('symbols list the guides that explain them and show hand-written API text first', async () => {
+test('symbols list the guides that explain them and show the official text instead of the docstring', async () => {
   const linear = await show('torch.nn.Linear');
   assert.match(linear.html, /<summary>Guides and tutorials<\/summary>.*data-ref-open="torch/);
   const load = (await show('spacy.load')).html;
-  assert.ok(load.indexOf('ref-markdown') < load.indexOf('<summary>Docstring</summary>'));
+  assert.match(load, /· Official documentation</);
+  assert.ok(!load.includes((await c.body('spacy.load')).split('\n')[0]), 'the docstring is gone');
+  assert.match((await show('spacy.schemas.ConfigSchema')).html, /· Built-in documentation</);
+  assert.match((await show('torch.nn.Linear')).html, /· Official API reference</);
   assert.equal((await c.related('torch.utils.data')).guides[0].name, 'torch:utils/data');
-  assert.deepEqual(await c.related('numpy.where'), { official: '', guides: [] });
+  assert.deepEqual(await c.related('numpy.where'), { official: '', guides: [], inherited: [], published: true });
   assert.ok((await show('torch.nn.Linear.reset_parameters')).html.includes('used in <code>__init__</code>.'));
+});
+
+test('the standard library shows the text and signatures of docs.python.org', async () => {
+  const parser = (await show('argparse.ArgumentParser.add_argument')).html;
+  assert.match(parser, /· Official documentation<[^]*\[<[^>]*data-param-jump="action"[^]*data-params="action"/);
+  const dumps = (await show('json.dumps')).html;
+  assert.match(dumps, /data-param-jump="indent"[^]*<summary>Arguments that only the docstring describes<[^]*data-param-mention="indent"/);
+  assert.match((await show('builtins.open')).html, /<em data-param-mention="newline">newline<\/em>/);
+  assert.match((await show('builtins.dict')).html, /ref-signature"><code>dict\([^]*\ndict\([^]*iterable[^]*<\/pre>/);
+  assert.match((await show('re')).html, /regular expression matching operations/);
+  assert.equal(c.names.get('python:json').title, 'json — JSON encoder and decoder');
+  assert.match((await show('asyncio.StreamReaderProtocol')).html, /· Built-in documentation</);
+  assert.match((await show('enum.StrEnum.center')).html, /· Official documentation<[^]*Return centered in a string/);
+});
+
+test('calls and parameters that span several lines are followed', () => {
+  const start = 'from catboost import CatBoostClassifier\nimport torch\n';
+  assert.equal(at(start + 'clf = CatBoostClassifier(\n    iterations=100,\n    learning_rate=0.1,\n)\nclf.f|it(X, y)'), 'catboost.CatBoostClassifier.fit');
+  assert.equal(at(start + 'clf = CatBoostClassifier(iterations=1,\n                         depth=2)\nclf.f|it(X)'), 'catboost.CatBoostClassifier.fit');
+  assert.equal(at(start + 'def f(\n    x: torch.Tensor,\n    y=1,\n):\n    return x.su|m()'), 'torch.Tensor.sum');
+  // A statement that is still being typed does not hide the ones below it.
+  assert.equal(at(start + 'print(\nclf = CatBoostClassifier()\nclf.f|it(X)'), 'catboost.CatBoostClassifier.fit');
+  // The caret inside the call still sees the names above it.
+  assert.equal(at(start + 'x = torch.zeros(2)\ny = foo(\n    x.su|m(),\n)'), 'torch.Tensor.sum');
+});
+
+test('official pages keep parameter rows, section shortcuts and clickable arguments', async () => {
+  for (const [name, param] of [
+    ['spacy.load', 'exclude'], ['catboost.CatBoostClassifier', 'learning_rate'], ['catboost.CatBoostClassifier.fit', 'cat_features'],
+    ['PIL.Image.open', 'formats'], ['PIL.Image.Image.resize', 'box'], ['nltk.word_tokenize', 'language'], ['cv2.GaussianBlur', 'ksize']
+  ]) {
+    const { html } = await show(name);
+    assert.match(html, new RegExp('<dl class="ref-definition" tabindex="-1" data-params="(?:\\w+ )*' + param + '[ "]'), name);
+    assert.match(html, new RegExp('data-param-jump="' + param + '"'), name);
+    assert.match(html, /data-section-jump="\d+">Parameters</, name);
+  }
+  assert.match((await show('spacy.load')).html, /data-section-jump="\d+">Examples</);
+  assert.match((await show('PIL.Image')).html, /· Official documentation<[^]*module provides a class with the same name/);
+  assert.match((await show('keras.layers')).html, /data-section="Classes" open>/);
+  assert.match((await show('torch.nn.functional')).html, /data-section="Functions">/);
+  assert.match((await show('torch.nn.functional')).html, /<code>relu<\/code><\/a> <span class="ref-about">/);
+});
+
+test('sections and parameters survive headings inside descriptions, fields, bullets and plain mentions', () => {
+  const render = (body, sig = 'f(a, b=1, c=2)', related) =>
+    formatEntry({ ...c.names.get('numpy.where'), sig, summary: '' }, body, c, related).html;
+  const nested = render('Parameters\n----------\na : int\n    First.\n    Example::\n\n        f(1)\n\nb : int\n    Second.\n\n  Examples\n  --------\n  >>> f(1)');
+  assert.deepEqual([...nested.matchAll(/data-params="(\w+)"/g)].map((m) => m[1]), ['a', 'b']);
+  assert.equal(nested.match(/<details/g).length, 2);
+  const fields = render('Text.\n\n:param int a: First\nand more.\n:param b: Second\n:type b: str\n:return: a value\n\nAfter.');
+  assert.match(fields, /data-params="a"[^]*?ref-type">int<[^]*?First\s+and more\.[^]*?data-params="b"[^]*?>str<[^]*?<summary>Returns/);
+  assert.match(fields, /After\./);
+  const doxygen = render('.   Blurs.\n.   @param a input\n    * @param b size\n    * of it\n    * @return image'.replace(/^\. {3}/gm, ''));
+  assert.match(doxygen, /data-params="a"[^]*data-params="b"[^]*size\s+of it/);
+  const mentioned = render('Use *a* and ``c``.');
+  assert.match(mentioned, /<em data-param-mention="a">a<\/em> and <code data-param-mention="c">c<\/code>/);
+  assert.match(mentioned, /data-param-jump="a"/);
+  assert.match(mentioned, /<span data-param="b">b<\/span>/);
+  const base = { entry: c.names.get('numpy.where'), body: 'Args:\n    b (int): From the base.\n    z: Unused.' };
+  const inherited = render('Args:\n    a: Own.', undefined, { guides: [], official: '', inherited: [base] });
+  assert.match(inherited, /<summary>Parameters from where<\/summary>[^]*data-params="b"/);
+  assert.doesNotMatch(inherited, /data-params="z"/);
+  const official = render('Docstring.', undefined, { guides: [], official: 'Site text.\n\n## Parameters\n\n`a` is first.\n\n```python\n## not a heading\n```\n\n## Returns\n\nIt.' });
+  assert.doesNotMatch(official, /Docstring/);
+  assert.equal(official.match(/<details/g).length, 2);
+  assert.match(official, />Parameters<\/button>.*>Returns<\/button>/);
 });
 
 test('guide pages keep safe links, code and formulas, and drop links that lead nowhere', () => {

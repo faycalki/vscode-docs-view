@@ -55,6 +55,18 @@ class GuideMarkdownTest(unittest.TestCase):
         gm.code_mentions("``` python\nimport torch\nlayer = torch.nn.Linear(2, 3)\n```", current)
         self.assertIn("torch.nn.Linear", current.mentions)
 
+    def test_hand_written_api_text_gets_parameter_rows(self):
+        spacy = gm.structure("Load it.\n\n| Name | Description |\n| --- | --- |\n| `name` | A name. <code>str</code> |\n"
+                             "| _keyword-only_ | |\n| `vocab` | Shared. |\n| **RETURNS** | It. <code>Language</code> |\n")
+        self.assertRegex(spacy, r'(?s)## Parameters.*data-params="name".*data-params="vocab".*## Returns')
+        self.assertNotIn("keyword-only", spacy)
+        wide = "| Name | A | B |\n| --- | --- | --- |\n| `x` | 1 | 2 |"
+        self.assertEqual(gm.structure(wide), wide)
+        catboost = gm.structure("## Parameters\n### X\n\n#### Description\n\nData.\n\n### eta\n\n#### Description\n\nRate.\n\n## Usage example\n\nx")
+        self.assertRegex(catboost, r'(?s)data-params="X".*data-params="eta".*## Examples')
+        pillow = gm.structure("Resize.\n\n- **param size**\n  The size.\n\n- **returns**\n  An image.\n")
+        self.assertRegex(pillow, r'(?s)## Parameters.*data-params="size".*## Returns\n\nAn image\.')
+
 
 if __name__ == "__main__":
     unittest.main()

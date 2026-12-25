@@ -4,6 +4,7 @@ The output is GitHub-flavored Markdown with three additions that the extension r
 <a href="ref:torch.nn.Linear"> opens an API page, <a href="doc:torch:notes/autograd#id"> opens
 another guide, and formulas sit between private-use characters so that Markdown leaves them alone.
 """
+import builtins
 import html
 import json
 import posixpath
@@ -11,22 +12,25 @@ import re
 import subprocess
 import textwrap
 
+BUILTINS = {name for name in dir(builtins) if name.islower()}
 INLINE_MATH, DISPLAY_MATH = "\ue000{}\ue001", "\ue002{}\ue003"
 ROLE = "\ue004{}\ue005{}\ue006"  # role, text
 ADMONITIONS = {"note", "warning", "tip", "important", "caution", "danger", "hint", "attention", "error",
                "seealso", "admonition", "topic", "sidebar", "versionadded", "versionchanged", "deprecated",
+               "deprecated-removed", "impl-detail",
                "versionremoved", "todo", "dropdown", "collapse"}
 CODE = {"code-block", "code", "sourcecode", "testcode", "ipython", "ipython3", "code-tab", "prompt", "parsed-literal",
         "testoutput", "doctest", "code-cell", "jupyter-execute", "codediff", "raw-cell", "console"}
 AUTODOC = {"autofunction", "autoclass", "automethod", "automodule", "autodata", "autoattribute", "autoexception",
            "autoproperty", "autosummary", "flax_module", "autodecorator", "autopydantic_model"}
 DECLARATIONS = {"class", "function", "method", "attribute", "data", "exception", "classmethod", "staticmethod",
-                "property", "decorator"}
+                "property", "decorator", "awaitablefunction", "awaitablemethod"}
+DESCRIBED = {"option", "describe", "opcode", "pdbcommand", "monitoring-event", "envvar"}  # No symbols of an API
 DROPPED = {"raw", "contents", "role", "meta", "highlight", "testsetup", "testcleanup", "index", "minigallery",
            "inheritance-diagram", "only-html", "video", "currentmodule", "module", "plot", "mermaid",
            "tabularcolumns", "default-role", "graphviz", "bibliography", "footbibliography", "doxygengroup",
            "customcarditem", "displayitem", "youtube", "include-raw", "rst-class", "devices", "properties",
-           "sectionauthor", "codeauthor", "tagged-block", "customcalloutitem", "galleryitem", "button-ref",
+           "sectionauthor", "moduleauthor", "codeauthor", "program", "audit-event", "audit-event-table", "tagged-block", "customcalloutitem", "galleryitem", "button-ref",
            "templatebasetoctree", "doxygenfunction", "doxygenclass", "doxygenstruct", "betastatus", "autoprogram"}
 LUA = r"""
 local function role(kind, text) return pandoc.RawInline('html', '\u{E004}' .. kind .. '\u{E005}' .. text .. '\u{E006}') end
@@ -76,18 +80,32 @@ class Page:
         self.path = path  # The path that identifies the page, without an extension.
         self.source = source  # The file itself, relative to the documentation root.
         self.module = ""
+        self.scope = ""  # The class whose members are being described
+        self.outline = False  # Leave the members of a class out, because each has a page
         self.mentions = {}
         self.details = {}
+        self.calls = {}
+        self.published = set()  # API entries whose docstrings the project's website shows on this page
 
     def mention(self, name, weight):
         self.mentions[name] = max(weight, self.mentions.get(name, 0))
 
-    def reference(self, name, weight=2):
+    def reference(self, name, weight=2, exact=False):
         """Resolve a name the way Sphinx does, relative to the current module."""
         name = name.strip().lstrip("~.!").removesuffix("()")
-        if not re.fullmatch(r"[\w.]+", name):
+        if not re.fullmatch(r"[\w.]+", name) or name in BUILTINS and not exact \
+                and self.project.key != "python":
             return None
-        for prefix in (self.module, self.project.root, *self.project.modules, ""):
+        if self.project.key == "python" and name.startswith("loop."):
+            # The asyncio pages call every event loop this.
+            found = next(filter(None, (self.project.find(f"asyncio.{kind}EventLoop{name[4:]}")
+                                       for kind in ("Abstract", "Base", "Selector"))), None)
+            if found:
+                self.mention(found, weight)
+            return found
+        # A declaration belongs to the current module. Prose also uses the short names of popular modules.
+        for prefix in (*((f"{self.module}.{self.scope}", f"{self.project.root}.{self.scope}") if self.scope and exact else ()),
+                       self.module, self.project.root, *(() if exact else self.project.modules), ""):
             found = self.project.find(f"{prefix}.{name}" if prefix else name)
             if found:
                 self.mention(found, weight)
@@ -154,9 +172,12 @@ def roles(text, page):
             return "" if role != "hidden" else page.symbol(target, label)
         if role in ("issue", "pr", "user", "pull", "gh"):
             return html.escape(("#" if role != "user" else "@") + (label or target), quote=False)
+        if role in ("pep", "rfc"):
+            return html.escape(label or f"{role.upper()} {target.partition('#')[0]}", quote=False)
         if role in ("sub", "sup"):
             return f"<{role}>{html.escape(body, quote=False)}</{role}>"
-        if role in ("abbr", "term", "download", "title", "strong", "emphasis", "guilabel", "pep", "rfc", "pypi", "cve"):
+        if role in ("abbr", "term", "download", "title", "strong", "emphasis", "guilabel", "pypi", "cve", "dfn",
+                    "file", "program", "command", "mimetype", "mailheader", "manpage"):
             return html.escape(label or target, quote=False)
         return f"<code>{html.escape(label or body, quote=False)}</code>"
     return re.sub("\ue004([^\ue005]*)\ue005([^\ue006]*)\ue006", replace, text)
@@ -183,7 +204,9 @@ def directive(lines, start, column):
 
 
 def listed(names, page, weight=3):
-    return ["* " + ROLE.format("class", name) for name in names if page.reference(name, weight)]
+    found = [(name, page.reference(name, weight, exact=True) or page.reference(name, weight)) for name in names]
+    page.published |= {entry for _, entry in found if entry}
+    return ["* " + ROLE.format("class", name) for name, entry in found if entry]
 
 
 def rst_blocks(lines, page, depth=0):
@@ -235,16 +258,33 @@ def rst_directive(name, argument, options, body, page, depth):
         members = [m.strip() for m in options.get("members", "").split(",") if m.strip()]
         if base == "automodule":
             page.reference(target, 3)
+            page.module = target if "currentmodule" not in options else page.module
             return listed([target, *(f"{target}.{m}" for m in members)], page)
         return listed([target, *(f"{target}.{m}" for m in members)], page) + [""] + inner()
     if base in DECLARATIONS and argument:
-        call = argument
-        found = page.reference(call.split("(")[0].split(":")[0].strip(), 3)
-        text = inner()
+        calls = [argument]
+        while body and re.match(r"[\w.]+\(.*\)|" + re.escape(argument.split("(")[0]) + "$", body[0].strip()):
+            calls.append(body.pop(0).strip())  # Other ways to call it
+        name = argument.split("(")[0].split(":")[0].removeprefix("async ").strip()
+        named = {call.split("(")[0].strip(): page.reference(call.split("(")[0].split(":")[0].strip(), 3, exact=True) for call in calls}
+        found = named.get(argument.split("(")[0].strip()) or page.reference(name, 3, exact=True)
+        if found and page.outline:
+            return []
+        text = inner_of(name, body, page, depth) if base in ("class", "exception") else inner()
         plain = "\n".join(text).strip()
-        if found and len(plain) > 80:
-            page.details[found] = (call, plain)
-        return ["**" + ROLE.format("code", call) + "**", "", *("   " + line for line in text)]
+        if found and base in ("class", "exception"):
+            page.outline = True
+            plain = "\n".join(inner_of(name, body, page, depth)).strip()
+            page.outline = False
+        if found and len(plain) > (80 if page.project.key != "python" else 12):
+            for symbol in {found, *filter(None, named.values())}:
+                page.details[symbol] = (argument, plain)
+                page.calls[symbol] = [call for call in calls if named.get(call.split("(")[0].strip()) in (symbol, None)] or calls
+        return [line for call in calls for line in ("**" + ROLE.format("code", call) + "**", "")] + ["   " + line for line in text]
+    if base in DESCRIBED and argument:
+        return ["**" + ROLE.format("code", argument) + "**", "", *("   " + line for line in inner())]
+    if base == "availability":
+        return [f"*Availability:* {argument}", "", *inner()]
     if base in CODE:
         language = {"ipython": "python", "ipython3": "python", "testcode": "python", "code-cell": "python",
                     "doctest": "python", "jupyter-execute": "python"}.get(base, argument.split()[0] if argument else "")
@@ -277,14 +317,18 @@ def rst_directive(name, argument, options, body, page, depth):
     if base in DROPPED:
         return []
     if base in ADMONITIONS:
-        version = base.startswith("version") or base == "deprecated"
+        version = base.startswith(("version", "deprecated"))
         title = {"seealso": "See also", "versionadded": "Added in version", "versionchanged": "Changed in version",
-                 "versionremoved": "Removed in version", "deprecated": "Deprecated since version"}.get(
+                 "versionremoved": "Removed in version", "deprecated": "Deprecated since version",
+                 "deprecated-removed": "Deprecated since version", "impl-detail": "CPython implementation detail"}.get(
                      base, base.capitalize())
         lead = argument
         if version:
             number, _, lead = argument.partition(" ")
             title += " " + number
+            if base == "deprecated-removed":
+                number, _, lead = lead.partition(" ")
+                title += f", removed in version {number}"
         elif base in ("admonition", "topic", "sidebar", "dropdown", "collapse"):
             title, lead = argument or title, ""
         return [".. container:: shelfnote", "", f"   **{title}**", "", *(["   " + lead] if lead else []),
@@ -300,6 +344,15 @@ def rst_directive(name, argument, options, body, page, depth):
     return inner()
 
 
+def inner_of(name, body, page, depth):
+    """Convert the text of a class, in which members can be named without it."""
+    outer, page.scope = page.scope, name
+    try:
+        return rst_blocks(body, page, depth + 1)
+    finally:
+        page.scope = outer
+
+
 def listed_link(target, kind, page):
     return ["", ROLE.format("ref" if kind == "ref" else "doc", target)] if not re.match(r"https?:", target) else []
 
@@ -310,9 +363,15 @@ def from_rst(text, page, pandoc):
     for name in re.findall(r"^\.\. \|([^|\n]+)\| image::", text, re.M):
         text = re.sub(r"^\.\. \|" + re.escape(name) + r"\| image::.*(?:\n[ \t]+\S.*)*", "", text, flags=re.M)
         text = text.replace(f"|{name}|", "")
+    text = re.sub(r"^[ \t]*\.\. [\w:]+:: (?:.*\\\n)+.*", lambda m: re.sub(r"\s*\\\n\s*", " ", m[0]), text, flags=re.M)
     # Indented doctests would otherwise become quotations.
-    text = re.sub(r"(?:(?<=\n\n)|\A)(?:[ \t]*\n)*([ \t]*)>>> .*(?:\n[ \t]*\S.*)*", lambda m: m[0][:m.start(1) - m.start()]
-                  + m[1] + ".. code-block:: python\n\n" + textwrap.indent(m[0][m.start(1) - m.start():], "   "), text)
+    def doctest(match):
+        before = text[:match.start()].rstrip().rpartition("\n")[2]
+        start = match.start(1) - match.start()
+        if before.endswith("::") or re.match(r"\s*(?:\.\. [\w-]+::|:[\w-]+:)", before) or indent_of(before) == len(match[1]) > 0:
+            return match[0]
+        return match[0][:start] + match[1] + ".. code-block:: python\n\n" + textwrap.indent(match[0][start:], "   ")
+    text = re.sub(r"(?:(?<=\n\n)|\A)(?:[ \t]*\n)*([ \t]*)>>> .*(?:\n[ \t]*\S.*)*", doctest, text)
     lines = rst_blocks(text.expandtabs(4).split("\n"), page)
     text = "\n".join(lines)
     # Pandoc only knows the standard roles, and its own role syntax would lose the names of others.
@@ -342,6 +401,7 @@ def from_rst(text, page, pandoc):
     made = re.sub("\ue004image\ue005([^\ue006]*)\ue006", r"\1", made)
     made = re.sub(r"(?<!!)\[([^\[\]\n]+)\]\((?!https?:|mailto:|#|<)([^()\s]+)\)", lambda m: page.link(
         re.sub(r"\.(?:html|ipynb|mdx?|rst)(?=#|$)", "", m[2]), "\ue00a").replace("\ue00a", m[1]), made)
+    made = re.sub(r"(?<!!)\[([^\[\]\n]+)\]\(\)", lambda m: page.label(m[1]), made)  # Links to a label, such as name_
     return roles(made, page)
 
 
@@ -441,6 +501,7 @@ def markdown_inline(text, page):
 
     text = re.sub(r"<!--.*?-->|<(script|style|svg)\b.*?</\1>", "", text, flags=re.S)
     if page.project.key == "spacy":
+        text = re.sub(r"\s*<Tag\s+variant=\"new\">([^<]*)</Tag>", r" (new in v\1)", text)
         text = re.sub(r"<[A-Z]\w+(?=[^>]*title=\"([^\"]+)\")(?:\s+[\w-]+(?:=(?:\"[^\"]*\"|\{(?:[^{}]|\{[^{}]*\})*\}))?)*\s*>",
                       r"\n**\1**\n", text)
         text = re.sub(r"</?[A-Z]\w+(?:\s+[\w-]+(?:=(?:\"[^\"]*\"|\{(?:[^{}]|\{[^{}]*\})*\}))?)*\s*/?>", "", text)
@@ -505,9 +566,102 @@ def autodoc(name, members, page):
     found = page.reference(name, 3)
     if not found:
         return ""
+    page.published.add(found)
     entries = [found, *(f"{found}.{member}" for member in members if member not in ("all", "__call__"))]
     return "\n" + "\n".join("- " + page.symbol(entry, entry.split(".")[-1] if n else name, 3)
                             for n, entry in enumerate(entries)) + "\n"
+
+
+# Structured API text ------------------------------------------------------------------------------
+
+def row(names, body, kind=""):
+    """Describe one parameter the way the extension marks up those from docstrings."""
+    label = f"<strong>{names[0]}</strong>" + (f'<span class="ref-type">{kind}</span>' if kind else "")
+    return (f'<dl class="ref-definition" tabindex="-1" data-params="{" ".join(names)}">\n<dt>{label}</dt>\n<dd>\n\n'
+            f"{body.strip()}\n\n</dd>\n</dl>\n")
+
+
+def cells(line):
+    return [cell.strip().replace("\\|", "|") for cell in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+
+
+def structure(text):
+    """Give hand-written API text the sections and parameter rows that the docstring pages have.
+
+    spaCy lists parameters in tables, CatBoost under headings and Pillow in field lists.
+    """
+    # An example in a quotation becomes a section.
+    def example(match):
+        return "\n## Example\n\n" + re.sub(r"^> ?", "", match[2], flags=re.M).strip() + "\n"
+    text = re.sub(r"^> #{2,5} (Examples?)[^\n]*\n((?:>.*\n?)*)", example, text, flags=re.M)
+
+    def table(match):
+        rows = [cells(line) for line in match[0].strip().split("\n")]
+        if any(len(cell) != 2 for cell in rows) or not re.match(r"Name|Argument|Parameter", rows[0][0]):
+            return match[0]
+        params, returns = [], []
+        for name, description in rows[2:]:
+            kind = ""
+            typed = re.search(r"\s*<code>((?:(?!<code>).)*)</code>\s*$", description)
+            if typed:
+                kind, description = f"<code>{typed[1]}</code>", description[:typed.start()]
+            named = re.match(r"`([A-Za-z_]\w*)`(.*)$", name)
+            special = re.match(r"\*\*([A-Z]+)\*\*$", name)
+            if named:
+                params.append(row([named[1]], description + named[2], kind))
+            elif special:
+                returns.append(f"## {special[1].capitalize()}\n\n{description} {kind}\n")
+            elif "keyword-only" not in name:
+                params.append(f"{name} {description}\n")
+        nearest = re.findall(r"^#{2,3} (.+)$", text[:match.start()], re.M)
+        own = nearest and re.match(r"Attributes|Parameters|Arguments|Settings", nearest[-1])
+        head = [] if own or not params else ["## Parameters\n"]
+        return "\n" + "\n".join(head + params + returns) + "\n"
+    text = re.sub(r"^\|.*\|[ \t]*\n\|[ \t:|-]+\|[ \t]*\n(?:\|.*(?:\n|\Z))+", table, text, flags=re.M)
+
+    # CatBoost: ### name, then #### Description
+    def headed(match):
+        parts = re.split(r"^### `?([A-Za-z_]\w*)`?[ \t]*(?:<a data-anchor.*)?$", match[2], flags=re.M)
+        out = [match[1], parts[0]]
+        for name, body in zip(parts[1::2], parts[2::2]):
+            aliases = re.search(r"^_Alias(?:es)?:?_:?(.*)$", body, re.M)
+            names = [name, *(re.findall(r"`(\w+)`", aliases[1]) if aliases else [])]
+            body = re.sub(r"^#### Description\s*$", "", body, flags=re.M)
+            out.append(row(names, re.sub(r"^#{4,} (.+)$", r"**\1**", body, flags=re.M)))
+        return "\n".join(out) + "\n"
+    text = re.sub(r"^(## Parameters[^\n]*)\n(.*?)(?=^## |\Z)", headed, text, flags=re.S | re.M)
+    text = re.sub(r"^## Type of return value.*$", "## Returns", text, flags=re.M)
+    text = re.sub(r"^## (?:Usage examples?)\b.*$", "## Examples", text, flags=re.M)
+    text = re.sub(r"\A\s*```python\nclass \w+\(.*?\n```\n", "", text, flags=re.S)
+    text = re.sub(r"^## Purpose.*\n+", "", text, flags=re.M)
+
+    # Python: - name - The name of the program
+    def described(match):
+        return "\n" + "\n".join(row(re.split(r"\W+or\W+|\W+", re.sub("<[^>]*>", "", name)), body) for name, body in re.findall(
+            r"^- ((?:<a [^>]*>)?[*`]*\w+(?: or \w+)?[*`]*(?:</a>)?) - (.*)$", match[0], re.M)) + "\n"
+    text = re.sub(r"(?:^- (?:<a [^>]*>)?[*`]*\w+(?: or \w+)?[*`]*(?:</a>)? - .*\n+(?!  )){3,}", described, text, flags=re.M)
+
+    # Pillow: - **param name**
+    fields, kinds, returns = [], {}, []
+
+    def field(match):
+        role, _, name = match[1].partition(" ")
+        body = textwrap.dedent(match[2]).strip()
+        name = name.split(" ")[-1].lstrip("*").replace("\\", "")
+        if role in ("param", "parameter", "arg", "keyword", "key"):
+            fields.append((name, body))
+        elif role == "type":
+            kinds[name] = body
+        elif role in ("return", "returns", "rtype"):
+            returns.append(f"## Returns\n\n{body}\n" if not returns else f"\n{body}\n")
+        else:
+            returns.append(f"## Raises\n\n**{name}** {body}\n")
+        return "\0"
+    text = re.sub(r"^- \*\*((?:param|parameter|arg|keyword|key|type|returns?|rtype|raises?|exception)\b[^*\n]*)\*\*[ \t]*\n"
+                  r"((?:[ \t]*\n|[ \t]+.*(?:\n|\Z))*)", field, text, flags=re.M)
+    listing = ["## Parameters\n", *(row([name], body, kinds.get(name, "")) for name, body in fields)] if fields else []
+    text = text.replace("\0", "\n" + "\n".join(listing + returns) + "\n", 1).replace("\0", "")
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
 # Containers ---------------------------------------------------------------------------------------

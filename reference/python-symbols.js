@@ -81,6 +81,20 @@ function mask(text) {
   );
 }
 
+// The last row of a statement whose brackets close on a later line. An unfinished statement keeps its first row.
+function lastRow(lines, row, indent) {
+  let depth = 0;
+  for (let n = row; n < lines.length && n < row + 200; n++) {
+    if (n > row && lines[n].trim() && lines[n].search(/\S/) <= indent && !/^\s*[)\]}]/.test(lines[n])) return row;
+    for (const c of lines[n]) {
+      if ('([{'.includes(c)) depth++;
+      else if (')]}'.includes(c)) depth--;
+    }
+    if (depth <= 0) return n;
+  }
+  return row;
+}
+
 function analyze(doc) {
   const known = byDocument.get(doc);
   if (known && known.version === doc.version) return known;
@@ -106,8 +120,8 @@ function analyze(doc) {
     }
   }
   for (let row = 0; row < lines.length; row++) {
-    const line = lines[row],
-      stmt = line.trim();
+    const line = lines[row];
+    let stmt = line.trim();
     if (continuation) {
       scopes[row] = continuation.scope;
       continuation.text += ' ' + stmt;
@@ -129,6 +143,12 @@ function analyze(doc) {
         continuation = { text: stmt, row, scope };
       else imports(scope, stmt, row);
       continue;
+    }
+    // Read a call or a list of parameters that spans several lines as one statement.
+    const end = lastRow(lines, row, line.search(/\S/));
+    if (end > row) {
+      stmt = lines.slice(row, end + 1).map((part) => part.trim()).join(' ');
+      while (row < end) scopes[++row] = scope;
     }
     const def = /^(?:async\s+)?(def|class)\s+(\w+)\b(.*)/.exec(stmt);
     if (def) {

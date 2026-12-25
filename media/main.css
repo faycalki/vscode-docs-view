@@ -139,7 +139,7 @@ ol {
 .ref-prose { margin: .6em 0; }
 .ref-definition { padding: .35em .55em; margin: .2em 0; border-inline-start: 2px solid transparent; }
 .ref-definition dt { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 .65em; }
-.ref-definition strong { font-family: var(--vscode-editor-font-family); }
+.ref-definition dt strong { font-family: var(--vscode-editor-font-family); }
 .ref-type { color: var(--vscode-descriptionForeground); font-size: .94em; overflow-wrap: anywhere; }
 .ref-definition dd { margin: .15em 0 0; }
 .ref-active-param {
@@ -168,3 +168,15 @@ ol {
 .ref-math { margin: .5em 0; padding: .2em 0; overflow: auto hidden; }
 .ref-source { margin-top: 1.4em; color: var(--vscode-descriptionForeground); }
 [data-anchor] { scroll-margin-top: 48px; }
+.ref-active-name {
+	border-radius: 3px; outline: 1px solid var(--vscode-focusBorder);
+	background: var(--vscode-editor-findMatchHighlightBackground, var(--vscode-textCodeBlock-background));
+}
+.ref-card .ref-signature [data-param] { color: var(--vscode-symbolIcon-variableForeground, inherit); }
+.ref-outline a { color: var(--vscode-textLink-foreground); }
+.ref-definition dd > :first-child { margin-top: 0; }
+.ref-definition dd > :last-child { margin-bottom: 0; }
+.ref-markdown .ref-definition dd { white-space: normal; }
+:is(p, li, .ref-prose).ref-active-param { box-shadow: -.55em 0 0 -1px var(--vscode-editor-findMatchHighlightBackground, transparent); }
+.ref-definition { scroll-margin-top: 3.5em; }
+.ref-about { color: var(--vscode-descriptionForeground); }
