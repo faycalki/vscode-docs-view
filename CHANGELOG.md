@@ -3,6 +3,8 @@
 ## 0.5.0 — AI/ML libraries and page navigation
 
 - Added full offline references for PyTorch and 37 more AI/ML libraries, including TensorFlow, Keras, JAX, the Hugging Face stack, XGBoost, LightGBM, spaCy and OpenCV. The catalog grew from 35,094 to 96,226 entries.
+- Added 4,926 pages of official guides, tutorials and hand-written API pages for those libraries, such as the PyTorch notes and tutorials, the Transformers model and task guides, and the Keras examples. They are searchable, offline, and linked with the functions and classes they mention.
+- Formulas are drawn as math, and functions and classes named in documentation are links.
 - Every part of a dotted name is a link. From `torch.nn.functional.relu`, click `functional` to open the module.
 - Module pages list their submodules, classes and functions. Class pages list their members and base classes.
 - Back, forward and up buttons, with Alt+Left, Alt+Right and Alt+Up. Cursor and Search keep separate histories and reading positions.

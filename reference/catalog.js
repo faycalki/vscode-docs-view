@@ -22,7 +22,7 @@ const START = [
   'numpy.reshape', 'pandas.DataFrame.groupby', 'sklearn.model_selection.cross_val_score',
   'seaborn.heatmap', 'scipy.stats.ttest_ind', 'matplotlib.pyplot.subplots',
   'Python: list comprehension', 'torch.nn.Linear', 'torch.nn.functional', 'transformers.pipeline',
-  'keras.layers.Dense', 'jax.numpy'
+  'keras.layers.Dense', 'jax.numpy', 'torch_tutorials:', 'transformers:'
 ];
 // Older import paths that the current packages document under another name.
 const MOVED = [['tensorflow.keras', 'keras'], ['pytorch_lightning', 'lightning.pytorch'], ['tf_keras', 'keras']];
@@ -50,6 +50,16 @@ const BASES = {
   pandas: 'https://pandas.pydata.org/docs/search.html', scipy: 'https://docs.scipy.org/doc/scipy/reference/search.html',
   sklearn: 'https://scikit-learn.org/stable/search.html', seaborn: 'https://seaborn.pydata.org/search.html',
   matplotlib: 'https://matplotlib.org/stable/search.html', torch: 'https://docs.pytorch.org/docs/stable/search.html'
+};
+
+// Guides are named by library and path, as in torch:notes/autograd. The library alone is its list of guides.
+const guideParent = name => {
+  const [library, page] = name.split(/:(.*)/s);
+  return page ? library + ':' + page.slice(0, Math.max(0, page.lastIndexOf('/'))) : null;
+};
+const guideTitle = name => {
+  const words = name.slice(name.search(/[^:/]*$/)).replace(/[_-]+/g, ' ');
+  return words && words[0].toUpperCase() + words.slice(1);
 };
 
 const squeeze = s => s.replace(/[^a-z0-9]+/g, '');
@@ -106,14 +116,20 @@ class Entry {
     this.link = link;
     this.pack = pack;
     this.topic = name.startsWith('Python: ');
-    this.key = this.topic ? name.slice(8).toLowerCase() : name.toLowerCase()
+    this.guide = pack.kind === 'guides';
+    if (this.guide) {
+      this.title = sig || guideTitle(name) || pack.label + ' guides';
+      this.sig = '';
+    }
+    this.key = this.topic ? name.slice(8).toLowerCase() : this.guide ? this.title.toLowerCase() : name.toLowerCase()
       .replace(/^pandas\.core\.groupby\.generic\.(dataframegroupby|seriesgroupby)\./, 'pandas.api.typing.$1.');
-    this.leaf = this.topic ? this.key : this.key.slice(this.key.lastIndexOf('.') + 1);
+    this.leaf = this.topic || this.guide ? this.key : this.key.slice(this.key.lastIndexOf('.') + 1);
     this.priority = (POPULAR.has(name) ? 20 : 0) + (this.key.startsWith('builtins.') ? 7 : 0)
-      + (WEIGHT[pack.id] || 0) - Math.min(6, this.key.split('.').length);
+      + (WEIGHT[pack.library || pack.id] || 0) - Math.min(6, this.key.split('.').length);
   }
   // Only searches need these, and cursor lookups should not wait for them.
   get cleanName() { return this.keep('cleanName', words(this.topic ? this.name.slice(8) : this.name)); }
+  get cleanTitle() { return this.keep('cleanTitle', words(this.title)); }
   get compactLeaf() { return this.keep('compactLeaf', squeeze(this.leaf)); }
   get compactName() { return this.keep('compactName', squeeze(this.key)); }
   get extra() { return this.keep('extra', (this.summary + ' ' + this.sig).toLowerCase()); }
@@ -123,7 +139,24 @@ class Entry {
   }
 }
 
+// Guides answer questions in words. A symbol with the same name comes first.
+function scoreGuide(e, q) {
+  if (e.name === q.raw) return 1050;
+  if (e.key === q.text) return 900;
+  if (q.qualified && !/\s/.test(q.text) || !q.tokens.length) return 0;
+  const title = ' ' + e.cleanTitle;
+  // "fine-tune" should find "fine-tuning".
+  const terms = q.tokens.filter(t => t !== e.pack.library.toLowerCase()).map(t => t.length > 3 ? t.replace(/(?:ing|ers?|es|ed|e|s)$/, '') : t);
+  if (terms.length && terms.every(t => title.includes(' ' + t))) {
+    return (terms.length > 1 ? 780 : 640) - Math.min(100, title.length);
+  }
+  if (terms.length < 2) return 0;
+  const found = terms.filter(t => title.includes(' ' + t) || e.extra.includes(t)).length;
+  return found === terms.length ? 290 : found > 1 && found === terms.length - 1 ? 200 : 0;
+}
+
 function score(e, q) {
+  if (e.guide) return scoreGuide(e, q);
   if (q.scoped && e.pack.id !== q.scoped) return 0;
   if (e.name === q.raw) return 1050;
   if (e.key === q.full || e.leaf === q.text) return 1000;
@@ -175,17 +208,17 @@ class Catalog {
     this.scopes = new Map(packs.map(p => [p.id.toLowerCase(), p.id]));
     this.chunks = new Map();
     this.children = new Map();
+    this.links = new Map();
     this.connect();
   }
   // Give every dotted prefix a page that lists what it contains, documented or not.
   connect() {
     for (let i = 0; i < this.entries.length; i++) {
       const e = this.entries[i];
-      const dot = e.topic ? -1 : e.name.lastIndexOf('.');
-      if (dot < 0) continue;
-      const parent = e.name.slice(0, dot);
+      const parent = e.guide ? guideParent(e.name) : e.topic ? null : e.name.slice(0, Math.max(0, e.name.lastIndexOf('.')));
+      if (!parent) continue;
       if (!this.names.has(parent)) {
-        const kind = /^[A-Z]/.test(parent.slice(parent.lastIndexOf('.') + 1)) ? 'class' : 'module';
+        const kind = e.guide ? 'guide' : /^[A-Z]/.test(parent.slice(parent.lastIndexOf('.') + 1)) ? 'class' : 'module';
         const added = new Entry([parent, '', '', -1, '', null, kind], e.pack);
         this.names.set(parent, added);
         this.entries.push(added); // Visited later by this loop, so its own parent is linked too.
@@ -220,6 +253,40 @@ class Catalog {
     const listed = e.bases || AUTO.find(([pattern]) => pattern.test(e.name))?.[1] || [];
     return [...new Set(listed.map(name => this.names.get(name) || this.names.get(this.aliases.get(name))))]
       .filter(base => base && base !== e);
+  }
+  parentOf(e) {
+    if (e.guide) return guideParent(e.name) ?? (this.names.has(e.pack.library) ? e.pack.library : undefined);
+    return e.topic ? undefined : e.name.slice(0, Math.max(0, e.name.lastIndexOf('.'))) || undefined;
+  }
+  // The guide collections that belong to the library of an entry, such as the PyTorch docs and tutorials.
+  guidePacks(e) {
+    const library = e.pack.library || e.name.split('.', 1)[0];
+    return e.topic ? [] : this.packs.filter(p => p.kind === 'guides' && p.library === library);
+  }
+  // Hand-written API text and the guides that explain a symbol, from the project's own documentation.
+  async related(name) {
+    const e = this.names.get(name);
+    const found = {official: '', guides: []};
+    if (!e || e.guide) return found;
+    for (const pack of this.guidePacks(e)) {
+      if (!this.links.has(pack.id)) {
+        this.links.set(pack.id, unzipJSON(path.join(pack.root, pack.id + '.links.gz'))
+          .catch(err => { this.links.delete(pack.id); throw err; }));
+      }
+      const {mentions, details} = await this.links.get(pack.id);
+      if (Object.hasOwn(details, name)) found.official ||= await this.text(pack, details[name]);
+      const pages = this.pages(pack);
+      if (Object.hasOwn(mentions, name)) found.guides.push(...mentions[name].map(n => pages.get(n)).filter(Boolean));
+    }
+    // The page about a module usually carries its name.
+    const same = this.names.get(e.pack.id + ':' + name) || this.names.get(name.replace('.', ':')) ||
+      this.names.get(name.replace('.', ':').replace(/\./g, '/'));
+    if (same) found.guides = [same, ...found.guides.filter(g => g !== same)];
+    return found;
+  }
+  pages(pack) {
+    pack.pages ||= new Map(this.entries.filter(e => e.pack === pack && e.doc >= 0).map(e => [e.doc, e]));
+    return pack.pages;
   }
   static async load(bundled, overlay) {
     const packs = new Map((await readPacks(bundled)).map(p => [p.id, p]));
@@ -295,13 +362,15 @@ class Catalog {
   async body(name) {
     const e = this.names.get(name);
     if (!e || e.doc < 0) return '';
-    const {id, root, chunk} = e.pack;
-    const key = id + '.doc.' + Math.floor(e.doc / chunk) + '.gz';
+    return this.text(e.pack, e.doc);
+  }
+  async text({id, root, chunk}, number) {
+    const key = id + '.doc.' + Math.floor(number / chunk) + '.gz';
     if (!this.chunks.has(key)) {
       if (this.chunks.size >= 16) this.chunks.delete(this.chunks.keys().next().value);
       this.chunks.set(key, unzipJSON(path.join(root, key)).catch(err => { this.chunks.delete(key); throw err; }));
     }
-    return (await this.chunks.get(key))[e.doc % chunk];
+    return (await this.chunks.get(key))[number % chunk];
   }
   official(name) {
     const e = this.names.get(name);

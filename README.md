@@ -37,7 +37,7 @@ model.fit(X, y)               # Click fit
 
 ## What is included
 
-The bundled catalog has 96,226 entries from 45 libraries. It contains API docstrings and syntax topics.
+The bundled catalog has 96,226 API entries from 45 libraries, and 4,926 pages of official guides, tutorials and hand-written API pages for the AI/ML ones.
 
 | Area | Libraries |
 | --- | --- |
@@ -49,13 +49,23 @@ The bundled catalog has 96,226 entries from 45 libraries. It contains API docstr
 | Language and vision | NLTK, spaCy, OpenCV, scikit-image, Pillow |
 | Deployment | ONNX, ONNX Runtime |
 
+Guides come from each project's own documentation source at the bundled version. Open them in three ways:
+
+- Search by title or topic, such as `autograd mechanics` or `fine-tune bert`.
+- On a function or class, read **Guides and tutorials** for the pages that explain or use it.
+- On a library such as `torch`, open **PyTorch documentation** or **PyTorch Tutorials** and browse by section.
+
+Functions and classes named in a guide or a docstring are links. Formulas are drawn as math in VS Code 1.82 or later. spaCy, CatBoost and Pillow document much of their API outside the code, so their pages show that text first and the docstring below it. The text, code and formulas work offline. Pictures in guides load from the project's GitHub repository.
+
+NumPy, pandas, SciPy, scikit-learn, Matplotlib and seaborn have their API reference, whose docstrings are the text of their websites, without user guides. The guides leave out release notes, contributor pages and pages for other programming languages.
+
 The version is shown at the top of each page. Signatures and examples appear where the original package or a bundled syntax card provides them. Lookup is local after installation. Optional indexing imports supported packages in the interpreter you choose.
 
 Cursor lookup follows explicit imports, aliases, direct constructors, and common factories. In Jupyter `.ipynb` notebooks, click a symbol while editing or navigate between code cells. In cell navigation mode the view uses the last caret position for that cell, or the first call or symbol when visiting a cell for the first time. Imports and assignments in preceding Python cells are resolved in document order. Edits or moves to those cells update the reference. You can look things up before running a kernel. For dynamic or ambiguous expressions it asks the editor for a definition or shows the ordinary hover. Search also works when the symbol has not been imported. A saved Obsidian link such as `vscode://faycalki.python-syntax-shelf/search?q=np.where` opens the same search.
 
 ## Settings
 
-Set `pythonSyntaxShelf.documentationView.autoOpen` to `false` if you prefer to open the view yourself.
+Set `pythonSyntaxShelf.documentationView.autoOpen` to `false` if you prefer to open the view yourself. Set `pythonSyntaxShelf.documentationView.loadImages` to `false` to keep the pictures in guides from loading over the network.
 
 All languages with a VS Code hover provider can display their normal syntax-highlighted Markdown. Turn off `pythonSyntaxShelf.pythonReference.enabled` to use ordinary hovers for cursor lookups.
 
@@ -71,4 +81,4 @@ npm run release:zip
 
 The VSIX is written to the repository root and the complete release kit to `release/`. The [publishing guide](https://github.com/faycalki/vscode-docs-view/blob/master/PUBLISHING.md) covers first-time Marketplace setup and automatic patch releases.
 
-The build expands `reference/bundled.zip` into individually compressed files. The extension reads an index once, then loads documentation bodies on demand. The source [indexer](reference/scripts/build_index.py) lists the covered modules. To update the AI/ML references, change the pinned versions in `scripts/refresh_reference.py` and run it with [uv](https://docs.astral.sh/uv/) installed. Package licenses are in [reference/licenses](reference/licenses). The original extension is available at [mattbierner/vscode-docs-view](https://github.com/mattbierner/vscode-docs-view).
+The build expands `reference/bundled.zip` into individually compressed files. The extension reads an index once, then loads documentation bodies on demand. The source [indexer](reference/scripts/build_index.py) lists the covered modules. To update the AI/ML references, change the pinned versions in `scripts/refresh_reference.py` and run it with [uv](https://docs.astral.sh/uv/) installed. Then set the matching tags in `scripts/refresh_guides.py` and run `uv run scripts/refresh_guides.py` to rebuild the guides. Package licenses are in [reference/licenses](reference/licenses). The original extension is available at [mattbierner/vscode-docs-view](https://github.com/mattbierner/vscode-docs-view).

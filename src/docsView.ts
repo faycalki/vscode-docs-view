@@ -261,11 +261,12 @@ export class DocsViewViewProvider implements vscode.WebviewViewProvider {
 	private sendCard() {
 		const trail = this.visibleTrail();
 		const card = trail.current;
-		const label = (other?: Card) => other && (other.page?.name ?? 'Editor hover');
+		const label = (other?: Card) => other && (other.page?.title ?? other.page?.name ?? 'Editor hover');
 		this._view?.webview.postMessage(card ? {
 			type: 'update', tab: this._tab, id: card.id, body: card.body, hover: card.hover,
-			reference: card.page?.name, parameter: card.page?.parameter,
-			back: label(trail.previous), forward: label(trail.next), parent: card.page?.parent,
+			reference: card.page?.name, parameter: card.page?.parameter, anchor: card.page?.anchor,
+			images: settingEnabled('documentationView.loadImages'),
+			back: label(trail.previous), forward: label(trail.next), parent: card.page?.parentTitle ?? card.page?.parent,
 		} : {type: 'noContent', tab: this._tab});
 	}
 

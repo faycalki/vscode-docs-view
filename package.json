@@ -143,6 +143,11 @@
 					"type": "boolean",
 					"default": true,
 					"description": "Automatically reveal Documentation at startup and when you return to editing a file or notebook cell. Keyboard focus stays in the editor."
+				},
+				"pythonSyntaxShelf.documentationView.loadImages": {
+					"type": "boolean",
+					"default": true,
+					"description": "Load the pictures in guides from the web. Text, code and formulas are bundled and work offline."
 				}
 			}
 		},
@@ -167,10 +172,11 @@
 		"webpack-dev": "webpack --mode development --watch",
 		"lint": "eslint ./src/**/*.ts",
 		"pretest": "python3 scripts/unpack.py",
-		"test": "node --test test/*.test.js && python3 test/release_version_test.py && python3 test/build_index_test.py"
+		"test": "node --test test/*.test.js && python3 test/release_version_test.py && python3 test/build_index_test.py && python3 test/guide_markdown_test.py"
 	},
 	"dependencies": {
 		"json5": "^2.1.3",
+		"katex": "^0.19.1",
 		"marked": "^11.1.0",
 		"shiki": "^0.14.7"
 	},
