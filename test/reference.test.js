@@ -262,10 +262,12 @@ test('every part of a dotted name opens a page, and modules list their contents'
 
 test('Hugging Face argument lists keep their names, types and trailing notes', () => {
   const e = { ...c.names.get('torch.nn.Linear'), sig: 'f(model, sizes)' };
-  const html = formatEntry(e, 'Intro.\n\nArgs:\n    model ([`Module`] or `str`, *optional*):\n        The model.\n' +
+  const html = formatEntry(e, 'Intro.\n\nArgs:\n    model ([`Module`] or `str`, *optional*):\n        The model.\n\n        <Tip>\n\n        A tip.\n\n        </Tip>\n' +
     '    sizes (`tuple`, *optional*, defaults to `(1, 2)`): The sizes.\n\nImportant: keep this.', c).html;
   assert.match(html, /data-params="model"><dt><strong>model<\/strong><span class="ref-type"><code>Module<\/code> or/);
   assert.match(html, /optional, defaults to <code>\(1, 2\)<\/code><\/span><\/dt><dd>The sizes\.<\/dd>/);
+  assert.match(html, /A tip\./);
+  assert.doesNotMatch(html, /Tip&gt;/);
   assert.match(html, /<div class="ref-prose">Important: keep this\.<\/div>/);
 });
 

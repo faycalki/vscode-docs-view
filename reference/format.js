@@ -54,7 +54,6 @@ function prose(text) {
     const fence = /^\s*```/.test(line);
     if (code?.fenced ? fence : code && !line.trim()) close();
     else if (code) code.lines.push(line);
-    else if (/^\s*<\/?Tip\b[^>]*>\s*$/.test(line)) plain.push('');
     else if (fence || /^\s*>>> /.test(line)) {
       flush();
       code = { fenced: fence, lines: fence ? [] : [line] };
@@ -72,7 +71,7 @@ function prose(text) {
 
 function sectionsOf(body) {
   const out = [{ title: '', lines: [] }],
-    lines = body.split(/\r?\n/);
+    lines = body.replace(/^[ \t]*<\/?Tip\b[^>]*>[ \t]*$/gm, '').split(/\r?\n/);
   let fenced = false;
   for (let i = 0; i < lines.length; i++) {
     const title = lines[i].trim();
