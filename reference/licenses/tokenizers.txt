@@ -1,0 +1,1 @@
+tokenizers is distributed under the Apache License 2.0. The full text is in Apache-2.0.txt.

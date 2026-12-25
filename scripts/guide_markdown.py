@@ -1,0 +1,588 @@
+"""Turn the documentation formats used by Python projects into one Markdown dialect.
+
+The output is GitHub-flavored Markdown with three additions that the extension renders:
+<a href="ref:torch.nn.Linear"> opens an API page, <a href="doc:torch:notes/autograd#id"> opens
+another guide, and formulas sit between private-use characters so that Markdown leaves them alone.
+"""
+import html
+import json
+import posixpath
+import re
+import subprocess
+import textwrap
+
+INLINE_MATH, DISPLAY_MATH = "\ue000{}\ue001", "\ue002{}\ue003"
+ROLE = "\ue004{}\ue005{}\ue006"  # role, text
+ADMONITIONS = {"note", "warning", "tip", "important", "caution", "danger", "hint", "attention", "error",
+               "seealso", "admonition", "topic", "sidebar", "versionadded", "versionchanged", "deprecated",
+               "versionremoved", "todo", "dropdown", "collapse"}
+CODE = {"code-block", "code", "sourcecode", "testcode", "ipython", "ipython3", "code-tab", "prompt", "parsed-literal",
+        "testoutput", "doctest", "code-cell", "jupyter-execute", "codediff", "raw-cell", "console"}
+AUTODOC = {"autofunction", "autoclass", "automethod", "automodule", "autodata", "autoattribute", "autoexception",
+           "autoproperty", "autosummary", "flax_module", "autodecorator", "autopydantic_model"}
+DECLARATIONS = {"class", "function", "method", "attribute", "data", "exception", "classmethod", "staticmethod",
+                "property", "decorator"}
+DROPPED = {"raw", "contents", "role", "meta", "highlight", "testsetup", "testcleanup", "index", "minigallery",
+           "inheritance-diagram", "only-html", "video", "currentmodule", "module", "plot", "mermaid",
+           "tabularcolumns", "default-role", "graphviz", "bibliography", "footbibliography", "doxygengroup",
+           "customcarditem", "displayitem", "youtube", "include-raw", "rst-class", "devices", "properties",
+           "sectionauthor", "codeauthor", "tagged-block", "customcalloutitem", "galleryitem", "button-ref",
+           "templatebasetoctree", "doxygenfunction", "doxygenclass", "doxygenstruct", "betastatus", "autoprogram"}
+LUA = r"""
+local function role(kind, text) return pandoc.RawInline('html', '\u{E004}' .. kind .. '\u{E005}' .. text .. '\u{E006}') end
+function Code(el)
+  if el.attributes.role then return role(el.attributes.role, el.text) end
+end
+function Math(el)
+  if el.mathtype == 'InlineMath' then return pandoc.RawInline('html', '\u{E000}' .. el.text .. '\u{E001}') end
+  return pandoc.RawInline('html', '\u{E002}' .. el.text .. '\u{E003}')
+end
+function DefinitionList(el)
+  local out = {}
+  for _, item in ipairs(el.content) do
+    local body = {pandoc.Para({pandoc.Strong(item[1])})}
+    for _, blocks in ipairs(item[2]) do for _, b in ipairs(blocks) do table.insert(body, b) end end
+    table.insert(out, body)
+  end
+  return pandoc.BulletList(out)
+end
+function Div(el)
+  if el.classes:includes('shelfnote') then
+    return pandoc.BlockQuote(el.content)
+  end
+  return el.content
+end
+function Span(el) return el.content end
+function Header(el) el.attr = pandoc.Attr() return el end
+function CodeBlock(el) el.attr = pandoc.Attr('', {el.classes[1]}) return el end
+function Figure(el) return el.content end
+"""
+
+
+def slug(text):
+    """Match the heading ids that the extension generates."""
+    return re.sub(r"[^\w]+", "-", re.sub(r"<[^>]+>|[\ue000-\ue006]", "", text).lower()).strip("-")
+
+
+def indent_of(line):
+    return len(line) - len(line.lstrip())
+
+
+class Page:
+    """What the converter needs to know about the page being converted."""
+
+    def __init__(self, project, path, source):
+        self.project = project
+        self.path = path  # The path that identifies the page, without an extension.
+        self.source = source  # The file itself, relative to the documentation root.
+        self.module = ""
+        self.mentions = {}
+        self.details = {}
+
+    def mention(self, name, weight):
+        self.mentions[name] = max(weight, self.mentions.get(name, 0))
+
+    def reference(self, name, weight=2):
+        """Resolve a name the way Sphinx does, relative to the current module."""
+        name = name.strip().lstrip("~.!").removesuffix("()")
+        if not re.fullmatch(r"[\w.]+", name):
+            return None
+        for prefix in (self.module, self.project.root, *self.project.modules, ""):
+            found = self.project.find(f"{prefix}.{name}" if prefix else name)
+            if found:
+                self.mention(found, weight)
+                return found
+        return None
+
+    def symbol(self, name, label=None, weight=2):
+        short = label or (name.strip("~!").split(".")[-1] if name.startswith("~") else name.lstrip("!"))
+        found = self.reference(name, weight)
+        code = f"<code>{html.escape(short, quote=False)}</code>"
+        return f'<a href="ref:{found}">{code}</a>' if found else code
+
+    def link(self, target, label=None):
+        """Point a relative path at another bundled page, or at the project's repository."""
+        target, _, anchor = target.partition("#")
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(self.source), target)) if target else self.source
+        if target.startswith("/"):
+            path = target.lstrip("/")
+        page = self.project.locate(path)
+        if page:
+            title = label or self.project.titles.get(page) or page.split("/")[-1]
+            return f'<a href="doc:{self.project.key}:{page}{"#" + anchor if anchor else ""}">{html.escape(title, quote=False)}</a>'
+        return html.escape(label or target, quote=False)
+
+    def label(self, target, label=None):
+        """Resolve a Sphinx cross-reference label."""
+        found = self.project.labels.get(target.lower()) or self.project.labels.get(slug(target))
+        if not found:
+            return html.escape(label or target.split(":")[-1], quote=False)
+        page, title = found
+        return (f'<a href="doc:{self.project.key}:{page}#{slug(title)}">'
+                f"{html.escape(label or title or page, quote=False)}</a>")
+
+    def image(self, target, alt=""):
+        if not target or target.startswith("data:"):
+            return ""
+        if not re.match(r"https?:", target):
+            path = posixpath.normpath(posixpath.join("" if target.startswith("/") else posixpath.dirname(self.source),
+                                                     target.lstrip("/")))
+            if path.startswith(".."):
+                return ""
+            target = self.project.raw + path
+        if re.search(r"shields\.io|colab|badge|binder|favicon|studio-lab|logo", target, re.I):
+            return ""
+        return f'<img src="{html.escape(target)}" alt="{html.escape(alt)}">'
+
+
+def roles(text, page):
+    """Resolve the cross-reference roles that both reStructuredText and MyST use."""
+    def replace(match):
+        role, body = html.unescape(match[1]).split(":")[-1].lower(), match[2]
+        explicit = re.fullmatch(r"(.*?)\s*<([^<>]+)>", body, re.S)
+        label, target = (explicit[1], explicit[2]) if explicit else (None, body)
+        if role == "math":
+            return INLINE_MATH.format(body)
+        if role == "doc":
+            return page.link(target, label)
+        if role in ("ref", "numref", "std"):
+            return page.label(target, label)
+        if role in ("class", "func", "meth", "mod", "attr", "obj", "data", "exc", "const", "paramref", "autolink",
+                    "python", "any"):
+            return page.symbol(target, label)
+        if role in ("octicon", "cite", "fa", "fas", "fab", "bdg-primary", "hidden") or role.startswith("material-"):
+            return "" if role != "hidden" else page.symbol(target, label)
+        if role in ("issue", "pr", "user", "pull", "gh"):
+            return html.escape(("#" if role != "user" else "@") + (label or target), quote=False)
+        if role in ("sub", "sup"):
+            return f"<{role}>{html.escape(body, quote=False)}</{role}>"
+        if role in ("abbr", "term", "download", "title", "strong", "emphasis", "guilabel", "pep", "rfc", "pypi", "cve"):
+            return html.escape(label or target, quote=False)
+        return f"<code>{html.escape(label or body, quote=False)}</code>"
+    return re.sub("\ue004([^\ue005]*)\ue005([^\ue006]*)\ue006", replace, text)
+
+
+# reStructuredText ---------------------------------------------------------------------------------
+
+DIRECTIVE = re.compile(r"^(\s*)\.\.\s+([\w:.-]+?)::(?:\s+(.*))?$")
+
+
+def directive(lines, start, column):
+    """Split the lines under a directive into its options and body."""
+    end = start
+    while end < len(lines) and (not lines[end].strip() or indent_of(lines[end]) > column):
+        end += 1
+    block = textwrap.dedent("\n".join(lines[start:end])).split("\n")
+    options = {}
+    while block and re.match(r":[\w-]+:", block[0]):
+        name, _, value = block.pop(0)[1:].partition(":")
+        options[name] = value.strip()
+    while block and not block[0].strip():
+        block.pop(0)
+    return options, block, end
+
+
+def listed(names, page, weight=3):
+    return ["* " + ROLE.format("class", name) for name in names if page.reference(name, weight)]
+
+
+def rst_blocks(lines, page, depth=0):
+    """Rewrite Sphinx directives into plain reStructuredText that pandoc understands."""
+    out = []
+    i = 0
+    while i < len(lines):
+        match = DIRECTIVE.match(lines[i])
+        if not match or depth > 8:
+            out.append(lines[i])
+            i += 1
+            continue
+        column, name, argument = len(match[1]), match[2].lower(), (match[3] or "").strip()
+        options, body, i = directive(lines, i + 1, column)
+        made = rst_directive(name, argument, options, body, page, depth)
+        if made is None:
+            text = [f".. {match[2]}:: {argument}"] + [f"   :{k}: {v}" for k, v in options.items()]
+            made = text + [""] + ["   " + line for line in body]
+        out += [""] + [" " * column + line if line.strip() else "" for line in made] + [""]
+    return out
+
+
+def rst_directive(name, argument, options, body, page, depth):
+    base = name.split(":")[-1]
+    inner = lambda: rst_blocks(body, page, depth + 1)
+    if base in ("currentmodule", "module", "py-module"):
+        page.module = argument
+        if page.reference(argument, 3) is None:
+            page.module = argument
+        return inner() if base == "module" else []
+    if base == "toctree":
+        entries = []
+        for line in body:
+            line = line.strip()
+            titled = re.fullmatch(r"(.*?)\s*<([^<>]+)>", line)
+            target = titled[2] if titled else line
+            if not target or target in ("self", "genindex", "modindex", "search"):
+                continue
+            if re.match(r"https?:", target):
+                entries.append(f"* `{titled[1] if titled else target} <{target}>`__")
+            elif "*" not in target and page.project.locate(posixpath.normpath(posixpath.join(
+                    "" if target.startswith("/") else posixpath.dirname(page.source), target.lstrip("/")))):
+                entries.append("* " + ROLE.format("doc", line))
+        return entries
+    if base in AUTODOC:
+        if base == "autosummary":
+            return listed([line.split()[0] for line in body if line.strip() and not line.strip().startswith(":")], page)
+        target = argument.split("(")[0]
+        members = [m.strip() for m in options.get("members", "").split(",") if m.strip()]
+        if base == "automodule":
+            page.reference(target, 3)
+            return listed([target, *(f"{target}.{m}" for m in members)], page)
+        return listed([target, *(f"{target}.{m}" for m in members)], page) + [""] + inner()
+    if base in DECLARATIONS and argument:
+        call = argument
+        found = page.reference(call.split("(")[0].split(":")[0].strip(), 3)
+        text = inner()
+        plain = "\n".join(text).strip()
+        if found and len(plain) > 80:
+            page.details[found] = (call, plain)
+        return ["**" + ROLE.format("code", call) + "**", "", *("   " + line for line in text)]
+    if base in CODE:
+        language = {"ipython": "python", "ipython3": "python", "testcode": "python", "code-cell": "python",
+                    "doctest": "python", "jupyter-execute": "python"}.get(base, argument.split()[0] if argument else "")
+        return [f".. code-block:: {language or 'text'}", ""] + ["   " + line for line in body] if body else []
+    if base == "math":
+        return None
+    if base in ("image", "figure"):
+        alt = options.get("alt") or " ".join(line.strip() for line in body)[:200]
+        made = page.image(argument, alt)
+        return ([ROLE.format("image", made)] if made else []) + [""] + (inner() if base == "figure" else [])
+    if base in ("include", "literalinclude", "includenodoc"):
+        text = page.project.read(posixpath.normpath(posixpath.join(posixpath.dirname(page.source), argument)))
+        if text is None:
+            return []
+        if base == "literalinclude":
+            chosen = text.split("\n")
+            if options.get("lines"):
+                picked = []
+                for part in options["lines"].split(","):
+                    first, dash, last = part.strip().partition("-")
+                    picked += chosen[int(first or 1) - 1:int(last) if last else (None if dash else int(first))]
+                chosen = picked
+            for option, keep_after in (("start-after", True), ("end-before", False)):
+                at = next((n for n, line in enumerate(chosen) if options.get(option) and options[option] in line), None)
+                if at is not None:
+                    chosen = chosen[at + 1:] if keep_after else chosen[:at]
+            language = options.get("language") or ("python" if argument.endswith(".py") else "text")
+            return [f".. code-block:: {language}", ""] + ["   " + line for line in chosen[:400]]
+        return rst_blocks(text.split("\n"), page, depth + 1) if argument.endswith((".rst", ".txt", ".inc")) else []
+    if base in DROPPED:
+        return []
+    if base in ADMONITIONS:
+        version = base.startswith("version") or base == "deprecated"
+        title = {"seealso": "See also", "versionadded": "Added in version", "versionchanged": "Changed in version",
+                 "versionremoved": "Removed in version", "deprecated": "Deprecated since version"}.get(
+                     base, base.capitalize())
+        lead = argument
+        if version:
+            number, _, lead = argument.partition(" ")
+            title += " " + number
+        elif base in ("admonition", "topic", "sidebar", "dropdown", "collapse"):
+            title, lead = argument or title, ""
+        return [".. container:: shelfnote", "", f"   **{title}**", "", *(["   " + lead] if lead else []),
+                *("   " + line for line in inner())]
+    if base in ("tab", "tab-item", "grid-item-card", "card", "rubric", "tab-set-code", "group-tab"):
+        title = re.sub(r":octicon:`[^`]*`", "", argument).strip()
+        return ([f"**{title}**", ""] if title else []) + inner() + \
+            (listed_link(options.get("link"), options.get("link-type"), page) if options.get("link") else [])
+    if base in ("list-table", "csv-table", "table", "glossary", "epigraph", "math", "replace", "unicode", "date"):
+        return None
+    if base == "only" and argument.strip() in ("latex", "not html"):
+        return []
+    return inner()
+
+
+def listed_link(target, kind, page):
+    return ["", ROLE.format("ref" if kind == "ref" else "doc", target)] if not re.match(r"https?:", target) else []
+
+
+def from_rst(text, page, pandoc):
+    text = re.sub(r"^\.\. _([^:\n]+|`[^`\n]+`):[ \t]*$", "", text, flags=re.M)  # Labels were collected before.
+    # Badges and icons are the usual image substitutions. Pandoc handles the textual ones.
+    for name in re.findall(r"^\.\. \|([^|\n]+)\| image::", text, re.M):
+        text = re.sub(r"^\.\. \|" + re.escape(name) + r"\| image::.*(?:\n[ \t]+\S.*)*", "", text, flags=re.M)
+        text = text.replace(f"|{name}|", "")
+    # Indented doctests would otherwise become quotations.
+    text = re.sub(r"(?:(?<=\n\n)|\A)(?:[ \t]*\n)*([ \t]*)>>> .*(?:\n[ \t]*\S.*)*", lambda m: m[0][:m.start(1) - m.start()]
+                  + m[1] + ".. code-block:: python\n\n" + textwrap.indent(m[0][m.start(1) - m.start():], "   "), text)
+    lines = rst_blocks(text.expandtabs(4).split("\n"), page)
+    text = "\n".join(lines)
+    # Pandoc only knows the standard roles, and its own role syntax would lose the names of others.
+    # Each one becomes a placeholder of the same width, because tables depend on column positions.
+    tokens = []
+
+    def hold(match):
+        tokens.append(match[0] if match[0][0] == "\ue004" else ROLE.format(match[1], match[2].replace("\n", " ")))
+        return chr(0xF0000 + len(tokens) - 1).ljust(len(match[0]), "\uf8ff")
+    text = re.sub("\ue004[^\ue006]*\ue006", hold, text)
+    text = re.sub(r"(?<![`\w]):([A-Za-z][\w:+.-]*):`([^`]+)`", hold, text)
+    result = subprocess.run([pandoc, "-f", "rst", "-t", "gfm-tex_math_dollars", "--wrap=none",
+                             "--lua-filter", page.project.lua], input=text, capture_output=True, text=True)
+    made = result.stdout if result.returncode == 0 else html.escape(text, quote=False)
+    placeholder = re.compile("([\U000f0000-\U000ffffd])\uf8ff*")
+
+    def restore(match):
+        number = ord(match[1]) - 0xF0000
+        return tokens[number] if number < len(tokens) else ""
+
+    def as_code(match):
+        # A role in a code sample is part of the sample.
+        return re.sub("\ue004([^\ue005]*)\ue005([^\ue006]*)\ue006", r":\1:`\2`", placeholder.sub(restore, match[0]))
+    made = re.sub(r"^[ \t>]*```.*?^[ \t>]*```", as_code, made, flags=re.S | re.M)
+    for _ in range(3):  # One placeholder can sit inside another, such as a link title.
+        made = placeholder.sub(restore, made)
+    made = re.sub("\ue004image\ue005([^\ue006]*)\ue006", r"\1", made)
+    made = re.sub(r"(?<!!)\[([^\[\]\n]+)\]\((?!https?:|mailto:|#|<)([^()\s]+)\)", lambda m: page.link(
+        re.sub(r"\.(?:html|ipynb|mdx?|rst)(?=#|$)", "", m[2]), "\ue00a").replace("\ue00a", m[1]), made)
+    return roles(made, page)
+
+
+# Markdown -----------------------------------------------------------------------------------------
+
+FENCE = re.compile(r"^([ \t]*)(`{3,}|~{3,}|:{3,})[ \t]*(.*)$")
+
+
+def markdown_blocks(text, page, pandoc, depth=0):
+    """Expand MyST directives, and hand everything outside code to the inline rules."""
+    lines = text.split("\n")
+    out, plain = [], []
+
+    def flush():
+        if plain:
+            out.append(markdown_inline("\n".join(plain), page))
+            plain.clear()
+    i = 0
+    while i < len(lines):
+        match = FENCE.match(lines[i])
+        info = match[3].strip() if match else ""
+        if not match or match[2][0] == ":" and not info.startswith("{") or match[2][0] == "`" and "`" in info:
+            plain.append(lines[i])
+            i += 1
+            continue
+        flush()
+        column, mark = match[1], match[2]
+        end = i + 1
+        closing = re.compile(r"^[ \t]*" + re.escape(mark[0]) + "{" + str(len(mark)) + r",}[ \t]*$")
+        nested = 0
+        while end < len(lines):
+            if mark[0] == ":" and FENCE.match(lines[end]) and not closing.match(lines[end]) \
+                    and FENCE.match(lines[end])[2] == mark:
+                nested += 1
+            elif closing.match(lines[end]):
+                if not nested:
+                    break
+                nested -= 1
+            end += 1
+        body = [line[len(column):] if line.startswith(column) else line.lstrip() for line in lines[i + 1:end]]
+        i = end + 1
+        kind = re.match(r"\{([\w:.-]+)\}\s*(.*)$", info)
+        if not kind:
+            language = re.split(r"[\s{,]", info.strip("{} ."), maxsplit=1)[0]
+            made = ["```" + language, *body, "```"] if any(line.strip() for line in body) else []
+        else:
+            made = myst_directive(kind[1].lower(), kind[2], body, page, pandoc, depth)
+        out.append("\n".join(column + line if line.strip() else "" for line in made))
+    flush()
+    return "\n".join(out)
+
+
+def myst_directive(name, argument, body, page, pandoc, depth):
+    options = {}
+    if body and body[0].strip() == "---":
+        stop = next((n for n, line in enumerate(body[1:], 1) if line.strip() == "---"), 0)
+        body = body[stop + 1:]
+    while body and re.match(r":[\w-]+:", body[0]):
+        key, _, value = body.pop(0)[1:].partition(":")
+        options[key] = value.strip()
+    base = name.split(":")[-1]
+    inner = lambda: markdown_blocks("\n".join(body), page, pandoc, depth + 1).split("\n") if depth < 8 else body
+    if name == "eval-rst":
+        return from_rst("\n".join(body), page, pandoc).split("\n")
+    if base in CODE:
+        language = argument.split()[0] if argument and not argument.startswith("ipython") else "python"
+        return ["", "```" + language, *body, "```", ""] if any(line.strip() for line in body) else []
+    if base == "math":
+        return ["", DISPLAY_MATH.format("\n".join(body or [argument]).strip()), ""]
+    if base in ADMONITIONS:
+        titled = base in ("admonition", "dropdown", "topic") and argument
+        lead = [] if titled or not argument else [markdown_inline(argument, page)]
+        title = argument if titled else {"seealso": "See also"}.get(base, base.capitalize())
+        return ["", f"> **{title}**", ">", *("> " + line for line in lead + inner()), ""]
+    if base in ("image", "figure"):
+        made = page.image(argument, options.get("alt", ""))
+        return ["", made, "", *(inner() if base == "figure" else [])]
+    if base in ("tab-item", "card", "grid-item-card"):
+        return ["", f"**{argument}**", "", *inner()]
+    if base in ("toctree", "currentmodule", "module", "list-table", "csv-table", "glossary", "literalinclude",
+                "include") or base in AUTODOC or base in DECLARATIONS:
+        text = f".. {name}:: {argument}\n" + "".join(f"   :{k}: {v}\n" for k, v in options.items()) + "\n" + \
+            textwrap.indent("\n".join(body), "   ")
+        return ["", *from_rst(text, page, pandoc).split("\n"), ""]
+    if base in DROPPED:
+        return []
+    return ["", *inner(), ""]
+
+
+def markdown_inline(text, page):
+    """Apply the inline syntax of MyST, the Hugging Face doc-builder, spaCy and Doxygen."""
+    kept = []
+
+    def keep(value):
+        kept.append(value)
+        return f"\ue008{len(kept) - 1}\ue009"
+
+    text = re.sub(r"<!--.*?-->|<(script|style|svg)\b.*?</\1>", "", text, flags=re.S)
+    if page.project.key == "spacy":
+        text = re.sub(r"<[A-Z]\w+(?=[^>]*title=\"([^\"]+)\")(?:\s+[\w-]+(?:=(?:\"[^\"]*\"|\{(?:[^{}]|\{[^{}]*\})*\}))?)*\s*>",
+                      r"\n**\1**\n", text)
+        text = re.sub(r"</?[A-Z]\w+(?:\s+[\w-]+(?:=(?:\"[^\"]*\"|\{(?:[^{}]|\{[^{}]*\})*\}))?)*\s*/?>", "", text)
+    text = re.sub(r"^\(([\w.:-]+)\)=\s*$", "", text, flags=re.M)
+    text = re.sub(r"^%[^\n%{]*$", "", text, flags=re.M)
+    # Hugging Face
+    text = re.sub(r"^[ \t]*\[\[autodoc\]\][ \t]+(\S+)((?:\n[ \t]+-[ \t]+\S+)*)",
+                  lambda m: keep(autodoc(m[1], re.findall(r"-\s+(\S+)", m[2]), page)), text, flags=re.M)
+    text = re.sub(r"\[`([~!]?[\w.]+)(?:\(\))?`\](?!\()", lambda m: keep(page.symbol(m[1])), text)
+    text = re.sub(r"<hfoption\s+id=\"([^\"]+)\"\s*>", r"\n**\1**\n", text)
+    text = re.sub(r"<Youtube\s+id=\"([^\"]+)\"\s*/?>", r"[Watch the video](https://www.youtube.com/watch?v=\1)", text)
+    text = re.sub(r"^(#+ .*?)\s*\[\[([\w.-]+)\]\]", lambda m: m[1] + " " + keep(f'<a data-anchor="{m[2]}"></a>'), text, flags=re.M)
+    text = re.sub(r"^(#+ .*?)\s*\{(?:#|id=[\"']?)([\w.-]+)[^{}\n]*\}\s*$",
+                  lambda m: m[1] + " " + keep(f'<a data-anchor="{m[2]}"></a>'), text, flags=re.M)
+    text = re.sub(r"\[\[([\w.-]+)\]\]", "", text)
+    # Math, before underscores and backslashes mean anything else
+    text = re.sub(r"\\f\[(.+?)\\f\]", lambda m: "\n" + keep(DISPLAY_MATH.format(m[1].strip())) + "\n", text, flags=re.S)
+    text = re.sub(r"\\f\$(.+?)\\f\$", lambda m: keep(INLINE_MATH.format(m[1])), text, flags=re.S)
+    text = re.sub(r"\{math\}`([^`]+)`", lambda m: keep(INLINE_MATH.format(m[1])), text)
+    # Roles, then code spans, so that nothing below touches code
+    text = re.sub(r"(?<![\w`]):([a-z]\w*(?::\w+)?):`([^`]+)`", lambda m: keep(roles(ROLE.format(m[1], m[2].replace("\n", " ")), page)), text)
+    text = re.sub(r"(?<!\w)\{([\w:.+-]+)\}`([^`]+)`", lambda m: keep(roles(ROLE.format(m[1], m[2].replace("\n", " ")), page)), text)
+    text = re.sub(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)", lambda m: keep(m[0]), text, flags=re.S)
+    text = re.sub(r"~~([^~\n]+)~~", lambda m: keep("<code>" + html.escape(m[1], quote=False) + "</code>"), text) \
+        if page.project.key == "spacy" else text
+    text = re.sub(r"\$\$(.+?)\$\$", lambda m: keep(DISPLAY_MATH.format(m[1].strip())), text, flags=re.S)
+    if page.project.key != "catboost":  # Its intervals are written as \\(0, 1\\].
+        text = re.sub(r"\\\\?\[(.+?)\\\\?\]", lambda m: keep(DISPLAY_MATH.format(m[1].strip())) if "\\" in m[1] or "=" in m[1] else m[0],
+                      text, flags=re.S)
+        text = re.sub(r"\\\\?\((.+?)\\\\?\)", lambda m: keep(INLINE_MATH.format(m[1].strip())), text)
+    text = re.sub(r"(?<![\\\w$])\$(?=[^\s$\d]|\d+[^\d\s,.]|\d\$)([^$\n]*?[^\s\\$])\$(?![\w$])",
+                  lambda m: keep(INLINE_MATH.format(m[1])), text)
+    # Images and links
+    text = re.sub(r"!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?[^)]*\)", lambda m: keep(page.image(m[2], m[1])), text)
+    text = re.sub(r"<img\b[^>]*?\bsrc=[{\"']+([^\"'}]+)[\"'}]+[^>]*>",
+                  lambda m: keep(page.image(m[1], (re.search(r"alt=\"([^\"]*)", m[0]) or ["", ""])[1])), text)
+
+    def link(match):
+        label, target = match[1], match[2]
+        if re.match(r"(?:https?|mailto):", target):
+            return match[0]
+        if target.startswith("#"):
+            return f"[{label}]({target})"
+        found = page.link(re.sub(r"\.(?:html|ipynb|mdx?|rst|markdown)(?=#|$)", "", target), "\ue00a")
+        return found.replace("\ue00a", label)
+    text = re.sub(r"\[([^\[\]]*(?:\[[^\]]*\][^\[\]]*)*)\]\(\s*<?([^)\s>]+)>?(?:\s+[^)]*)?\)", link, text)
+    # Component tags carry layout. Their contents are the documentation.
+    text = re.sub(r"<(Infobox|Accordion|Card|Project)\b[^>]*?title=\"([^\"]+)\"[^>]*>", r"\n**\2**\n", text)
+    text = re.sub(r"</?(?:hfoptions?|Tip|Infobox|Accordion|Tag|Project|Card|CardGroup|Tabs?|TabItem|frameworkcontent|pt|tf|jax"
+                  r"|PipelineTag\w*|Grid|Integration\w*|Readme|Features|FeatureGrid|Quickstart\w*|div|span|p|center|font"
+                  r"|section|figure|figcaption|video|source|iframe|svg|path|style|script|doc-?\w*|a(?=\s+(?:class|id|name|target)=)"
+                  r"|table class|small)\b[^>]*/?>", "", text)
+    text = re.sub(r"^(?:import|export)\s+.*?from\s+'[^']+'\s*;?$", "", text, flags=re.M)
+    text = re.sub(r"^(#+ .*?)\s*\{[:#]?[^{}\n]*\}\s*$", r"\1", text, flags=re.M)
+    text = re.sub(r"^> ?\[!(\w+)\]", lambda m: f"> **{m[1].capitalize()}**\n>", text, flags=re.M)
+    for _ in range(4):
+        text = re.sub("\ue008(\\d+)\ue009", lambda m: kept[int(m[1])], text)
+    return text
+
+
+def autodoc(name, members, page):
+    found = page.reference(name, 3)
+    if not found:
+        return ""
+    entries = [found, *(f"{found}.{member}" for member in members if member not in ("all", "__call__"))]
+    return "\n" + "\n".join("- " + page.symbol(entry, entry.split(".")[-1] if n else name, 3)
+                            for n, entry in enumerate(entries)) + "\n"
+
+
+# Containers ---------------------------------------------------------------------------------------
+
+def from_notebook(text):
+    book = json.loads(text)
+    out = []
+    for cell in book.get("cells", []):
+        source = "".join(cell.get("source", []))
+        if cell["cell_type"] == "markdown":
+            out.append(source)
+        elif cell["cell_type"] == "code" and source.strip():
+            if re.search(r"Licensed under the Apache License|@title .*[Ll]icen[sc]e", source):
+                continue
+            magic = source.lstrip().startswith(("!", "%%bash", "%%sh"))
+            out.append(f"```{'bash' if magic else 'python'}\n{source}\n```")
+            shown = []
+            for output in cell.get("outputs", []):
+                data = output.get("text") or output.get("data", {}).get("text/plain") or []
+                shown += "".join(data).split("\n")
+            shown = [line[:200] for line in shown if "\x1b" not in line and "\r" not in line]
+            if any(line.strip() for line in shown) and len(shown) <= 40:
+                out.append("```text\n" + "\n".join(shown).strip("\n") + "\n```")
+    return "\n\n".join(out)
+
+
+def from_gallery(text):
+    """Read a Sphinx-Gallery script as the reStructuredText page it becomes."""
+    head = re.match(r"\s*(?:#[^\n]*\n)*\s*[rR]?(\"\"\"|''')(.*?)\1", text, re.S)
+    if not head:
+        return None
+    out = [head[2].strip(), ""]
+    code = []
+
+    def flush():
+        while code and not code[0].strip():
+            code.pop(0)
+        if any(line.strip() for line in code):
+            out.extend([".. code-block:: python", "", *("   " + line for line in code), ""])
+        code.clear()
+    lines = text[head.end():].split("\n")
+    i = 0
+    while i < len(lines):
+        opening = re.match(r"#{20,}\s*$|#\s*%%\s*(.*)$", lines[i])
+        if not opening:
+            if not re.match(r"#\s*sphinx_gallery", lines[i]):
+                code.append(lines[i])
+            i += 1
+            continue
+        flush()
+        if opening[1]:
+            out += [opening[1], "-" * len(opening[1]), ""]
+        i += 1
+        while i < len(lines) and lines[i].startswith("#") and not re.match(r"#{20,}\s*$|#\s*%%", lines[i]):
+            out.append(re.sub(r"^# ?", "", lines[i]))
+            i += 1
+        out.append("")
+    flush()
+    return "\n".join(out)
+
+
+def code_mentions(markdown, page):
+    """Connect tutorials to the functions that their code calls."""
+    imported = {}
+    for block in re.findall(r"^[ \t>]*``` ?(?:python3?|py|ipython3?)?\n(.*?)^[ \t>]*```", markdown, re.S | re.M):
+        for module, names in re.findall(r"^\s*(?:>>> )?from\s+([\w.]+)\s+import\s+\(?([\w ,\n]+)", block, re.M):
+            for item in names.split(","):
+                parts = item.split()
+                if parts:
+                    imported[parts[-1]] = f"{module}.{parts[0]}"
+        for module, alias in re.findall(r"^\s*(?:>>> )?import\s+([\w.]+)(?:\s+as\s+(\w+))?", block, re.M):
+            imported[alias or module.split(".")[0]] = module if alias else module.split(".")[0]
+        for name in set(re.findall(r"(?<![\w.])([A-Za-z_]\w*(?:\.\w+)*)\s*\(", block)):
+            head, dot, rest = name.partition(".")
+            if head in imported:
+                found = page.project.find(imported[head] + dot + rest)
+                if found:
+                    page.mention(found, 1)

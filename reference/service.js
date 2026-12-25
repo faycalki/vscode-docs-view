@@ -51,9 +51,8 @@ function createReference(context, changed, targetEditor) {
   async function render(c, e) {
     if (!rendered.has(e)) {
       if (rendered.size >= 48) rendered.delete(rendered.keys().next().value);
-      const task = c
-        .body(e.name)
-        .then((body) => formatEntry(e, body, c))
+      const task = Promise.all([c.body(e.name), c.related(e.name)])
+        .then(([body, related]) => formatEntry(e, body, c, related))
         .catch((err) => {
           rendered.delete(e);
           throw err;
@@ -115,8 +114,8 @@ function createReference(context, changed, targetEditor) {
     const setItems = () => {
       if (!c) return;
       qp.items = c.search(qp.value, '', recent, 40).entries.map((e) => ({
-        label: e.name,
-        description: e.pack.label + ' ' + e.pack.version,
+        label: e.title || e.name,
+        description: (e.pack.label + ' ' + e.pack.version).trim() + (e.guide ? ' guide' : ''),
         detail: e.sig || e.summary,
         alwaysShow: true,
         entry: e
@@ -174,10 +173,11 @@ function createReference(context, changed, targetEditor) {
   }
   return {
     at,
-    async named(name) {
+    async named(target) {
+      const [name, anchor] = target.split(/#(.*)/s);
       const c = await env.catalog();
-      const entry = c.names.get(name);
-      return entry ? render(c, entry) : null;
+      const entry = c.find(name);
+      return entry ? { ...(await render(c, entry)), anchor } : null;
     },
     search,
     complete,

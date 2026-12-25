@@ -92,7 +92,7 @@ test('definition fallback only accepts unambiguous installed symbols', () => {
   assert.equal(fromDefinition('/p/site-packages/sklearn/base.py', 'fit', c), null);
 });
 test('offline search, signatures, bodies and environment-independent counts', async () => {
-  assert.equal(c.entries.length, 35094);
+  assert.equal(c.packs.filter((p) => p.kind !== 'guides').reduce((sum, pack) => sum + pack.count, 0), 96226);
   for (const [query, expected] of [
     ['np.where', 'numpy.where'],
     ['df.groupby', 'pandas.DataFrame.groupby'],
@@ -191,4 +191,167 @@ test('workspace indexes from 0.2 inherit kinds without rebuilding', async (t) =>
   assert.equal(catalog.names.get('numpy.ndarray.shape').kind, 'attribute');
   assert.equal(catalog.names.get('numpy.ndarray.shape').pack.version, 'old-local');
   assert.equal(catalog.names.get('numpy.old_name').kind, 'symbol');
+});
+
+test('the AI and ML packs document the names people import', async () => {
+  for (const name of [
+    'torch.nn.functional.relu', 'torch.nn.functional.scaled_dot_product_attention', 'torch.Tensor.view',
+    'torch.utils.data.DataLoader', 'torch.distributed.init_process_group', 'torchvision.models.resnet50',
+    'torchaudio.transforms.MelSpectrogram', 'lightning.LightningModule', 'torchmetrics.Accuracy', 'timm.create_model',
+    'einops.rearrange', 'transformers.pipeline', 'transformers.BertModel.forward', 'datasets.Dataset.map',
+    'tokenizers.Tokenizer.encode', 'accelerate.Accelerator.prepare', 'peft.LoraConfig', 'diffusers.DiffusionPipeline',
+    'huggingface_hub.hf_hub_download', 'safetensors.torch.save_file', 'evaluate.load', 'trl.SFTTrainer',
+    'sentence_transformers.SentenceTransformer.encode', 'tensorflow.GradientTape', 'keras.layers.Dense',
+    'jax.numpy.where', 'flax.nnx.Linear', 'optax.adam', 'xgboost.XGBClassifier.fit', 'lightgbm.train',
+    'catboost.CatBoostClassifier.fit', 'statsmodels.api.OLS', 'imblearn.over_sampling.SMOTE', 'optuna.create_study',
+    'shap.TreeExplainer', 'umap.UMAP.fit_transform', 'nltk.word_tokenize', 'spacy.load', 'skimage.filters.gaussian',
+    'cv2.cvtColor', 'PIL.Image.open', 'onnx.helper.make_node', 'onnxruntime.InferenceSession'
+  ]) {
+    const e = c.names.get(name);
+    assert.ok(e?.sig, name);
+    assert.ok((await c.body(name)).length > 20, name);
+  }
+});
+
+test('cursor lookup follows re-exports, inherited members and moved packages', () => {
+  for (const [code, name] of [
+    ['import torch.nn.functional as F\nF.re|lu(x)', 'torch.nn.functional.relu'],
+    ['import torch.nn.functional as F\nF|.relu(x)', 'torch.nn.functional'],
+    ['from torch.nn.modules.linear import Linear\nLin|ear(2, 3)', 'torch.nn.Linear'],
+    ['from torch import nn\nlayer = nn.Linear(2, 3)\nlayer.state_|dict()', 'torch.nn.Module.state_dict'],
+    ['import torch\nx = torch.randn(3).view(-1)\nx.su|m()', 'torch.Tensor.sum'],
+    ['import tensorflow as tf\ntf.keras.layers.De|nse(4)', 'keras.layers.Dense'],
+    ['from tensorflow import keras\nm = keras.Sequential()\nm.fi|t(x)', 'keras.Model.fit'],
+    ['import pytorch_lightning as pl\npl.Trai|ner()', 'lightning.Trainer'],
+    ['from transformers import AutoTokenizer\nt = AutoTokenizer.from_pretrained("x")\nt.apply_chat_temp|late(m)',
+      'transformers.PreTrainedTokenizerBase.apply_chat_template'],
+    ['from transformers import AutoModelForCausalLM as A\nm = A.from_pretrained("x")\nm.gener|ate()',
+      'transformers.GenerationMixin.generate']
+  ]) assert.equal(at(code), name, code);
+  assert.equal(
+    fromDefinition('/p/site-packages/transformers/models/bert/modeling_bert.py', 'BertModel', c)?.name,
+    'transformers.BertModel'
+  );
+  for (const [query, name] of [
+    ['nn.Linear.state_dict', 'torch.nn.Module.state_dict'],
+    ['tf.keras.layers.Dense', 'keras.layers.Dense'],
+    ['torch.nn.modules.linear.Linear', 'torch.nn.Linear'],
+    ['relu', 'torch.nn.functional.relu'],
+    ['jnp.where', 'jax.numpy.where']
+  ]) assert.equal(c.search(query).entries[0].name, name, query);
+});
+
+test('every part of a dotted name opens a page, and modules list their contents', async () => {
+  const show = async (name) => formatEntry(c.names.get(name), await c.body(name), c);
+  const relu = await show('torch.nn.functional.relu');
+  assert.equal(relu.parent, 'torch.nn.functional');
+  for (const path of ['torch', 'torch.nn', 'torch.nn.functional'])
+    assert.ok(relu.html.includes('data-ref-open="' + path + '"'), path);
+  assert.ok(!relu.html.includes('data-ref-open="torch.nn.functional.relu"'));
+  const functional = await show(relu.parent);
+  assert.match(functional.html, /class="ref-kind">Module</);
+  assert.match(functional.html, /data-ref-open="torch\.nn\.functional\.relu"/);
+  assert.match((await show('torch.nn.Linear')).html, /Inherits from <button data-ref-open="torch\.nn\.Module"/);
+  assert.equal((await show('torch')).parent, undefined);
+  assert.equal((await show('Python: list comprehension')).parent, undefined);
+  for (const e of c.entries) {
+    if (c.parentOf(e)) assert.ok(c.names.has(c.parentOf(e)), e.name);
+    else assert.ok(e.topic || !e.name.includes('.'), e.name);
+  }
+});
+
+test('Hugging Face argument lists keep their names, types and trailing notes', () => {
+  const e = { ...c.names.get('torch.nn.Linear'), sig: 'f(model, sizes)' };
+  const html = formatEntry(e, 'Intro.\n\nArgs:\n    model ([`Module`] or `str`, *optional*):\n        The model.\n\n        <Tip>\n\n        A tip.\n\n        </Tip>\n' +
+    '    sizes (`tuple`, *optional*, defaults to `(1, 2)`): The sizes.\n\nImportant: keep this.', c).html;
+  assert.match(html, /data-params="model"><dt><strong>model<\/strong><span class="ref-type"><a [^>]*><code>Module<\/code><\/a> or/);
+  assert.match(html, /optional, defaults to <code>\(1, 2\)<\/code><\/span><\/dt><dd>The sizes\.<\/dd>/);
+  assert.match(html, /A tip\./);
+  assert.doesNotMatch(html, /Tip&gt;/);
+  assert.match(html, /<div class="ref-prose">Important: keep this\.<\/div>/);
+});
+
+test('fenced code, doctests and directives read as code and notes', () => {
+  const e = c.names.get('torch.nn.Linear');
+  const html = formatEntry(e, 'Intro.\n\n.. note:: Mind the shape.\n\n>>> f(1)\n2\n\nAfter.\n\nExample::\n\n' +
+    '```python\nReturns:\nx = "<b>"\n```\n\nReturns:\n    A tensor.', c).html;
+  assert.match(html, /Note: Mind the shape\./);
+  assert.match(html, /<pre class="ref-example"><code>&gt;&gt;&gt; f\(<span class="ref-literal">1<\/span>\)\n/);
+  assert.doesNotMatch(html, /```|<b>/);
+  assert.equal(html.match(/<summary>Returns<\/summary>/g).length, 1);
+});
+
+const show = async (name) => {
+  const e = c.find(name);
+  return formatEntry(e, await c.body(e.name), c, await c.related(e.name));
+};
+
+test('every AI and ML library brings its official guides, reachable from the library and back', async () => {
+  const libraries = new Set(c.packs.filter((p) => p.kind === 'guides').map((p) => p.library));
+  const documented = c.packs.filter((p) => p.kind !== 'guides' && !libraries.has(p.id)).map((p) => p.id);
+  assert.deepEqual(documented.sort(), ['matplotlib', 'numpy', 'pandas', 'python', 'scipy', 'seaborn', 'sklearn']);
+  const guides = c.entries.filter((e) => e.guide);
+  assert.ok(guides.length > 4500, guides.length);
+  assert.match((await show('torch')).html, /data-ref-open="torch_tutorials:"/);
+  const page = await show('torch:notes/autograd');
+  assert.equal(page.title, 'Autograd mechanics');
+  assert.equal(page.parent, 'torch:notes');
+  assert.match(page.html, /<a href="#" data-ref-open="torch\.Tensor"/);
+  assert.match(page.html, /<a href="https:\/\/github\.com\/pytorch\/pytorch\/blob\/v[\d.]+\/docs\/source\/notes\/autograd\.md">/);
+  assert.match((await show('torch:notes')).html, /data-ref-open="torch:notes\/autograd"/);
+  assert.equal((await show('torch:notes')).parent, 'torch:');
+  assert.equal((await show('torch:')).parent, 'torch');
+  assert.equal(c.search('autograd mechanics').entries[0].name, 'torch:notes/autograd');
+  assert.equal(c.search('torch.nn').entries[0].name, 'torch.nn');
+  assert.equal(c.search('what is torch.nn really').entries[0].title, 'What is torch.nn really?');
+  assert.ok(c.search('fine-tune bert').entries.some((e) => e.guide));
+});
+
+test('symbols list the guides that explain them and show hand-written API text first', async () => {
+  const linear = await show('torch.nn.Linear');
+  assert.match(linear.html, /<summary>Guides and tutorials<\/summary>.*data-ref-open="torch/);
+  const load = (await show('spacy.load')).html;
+  assert.ok(load.indexOf('ref-markdown') < load.indexOf('<summary>Docstring</summary>'));
+  assert.equal((await c.related('torch.utils.data')).guides[0].name, 'torch:utils/data');
+  assert.deepEqual(await c.related('numpy.where'), { official: '', guides: [] });
+  assert.ok((await show('torch.nn.Linear.reset_parameters')).html.includes('used in <code>__init__</code>.'));
+});
+
+test('guide pages keep safe links, code and formulas, and drop links that lead nowhere', () => {
+  const guide = c.names.get('torch:notes/autograd');
+  const { html } = formatEntry(guide, [
+    '## A <code>B</code> title', '## Other <a data-anchor="own-id"></a>', 'See [this](#a-b-title), [site](https://example.org), [gone](gone.html), <a href="doc:torch:notes/cuda#x">CUDA</a>,',
+    '<a href="ref:torch.nn.Linear"><code>Linear</code></a> and <a href="ref:torch.nope">nope</a>.', '![x](local.png)![y](https://example.org/y.png)',
+    'Inline \ue000a_1 < b_1\ue001.', '\ue002a &= b \\\\ c &= d\ue003', '```python\nx = "<b>"\n```'
+  ].join('\n\n'), c);
+  assert.match(html, /<h3 data-anchor="a-b-title">/);
+  assert.match(html, /<h3 data-anchor="other">Other <a data-anchor="own-id"><\/a>/);
+  assert.match(html, /<a href="#a-b-title">this<\/a>, <a href="https:\/\/example\.org">site<\/a>, gone, <a href="#" data-ref-open="torch:notes\/cuda#x"/);
+  assert.match(html, /data-ref-open="torch\.nn\.Linear"[^>]*><code>Linear<\/code><\/a> and nope\./);
+  assert.equal(html.match(/<img/g).length, 1);
+  assert.equal(html.match(/<math/g).length, 2);
+  assert.match(html, /<mtable/);
+  assert.doesNotMatch(html, /annotation|<b>|[\ue000-\ue008]/);
+});
+
+test('wrapped paragraphs flow, while lists and tables keep their lines', () => {
+  const line = 'A sentence that runs on until the usual margin of a docstring';
+  const html = formatEntry(c.names.get('torch.nn.Linear'), line + '\nand ends here.\n\n' + line + '\n- item\n\n' + line + '  b\na  b', c).html;
+  assert.match(html, /docstring and ends here\./);
+  assert.match(html, /docstring\n- item/);
+  assert.match(html, /docstring  b\na  b/);
+});
+
+test('docstrings link the symbols they name and draw their formulas', () => {
+  const e = c.names.get('torch.nn.Linear');
+  const html = formatEntry(e, 'Intro.\n\nUses :func:`torch.nn.functional.linear`, :class:`~torch.nn.Bilinear`, `ReLU` and `input`; ' +
+    'see `the paper <https://example.org/p>`_ and :math:`y = xA^T`.\n\n.. math::\n    a = \\frac{1}{2}\n\n    b = 2\n\nAfter.', c).html;
+  for (const name of ['torch.nn.functional.linear', 'torch.nn.Bilinear', 'torch.nn.ReLU'])
+    assert.ok(html.includes('data-ref-open="' + name + '"'), name);
+  assert.match(html, /<code>input<\/code>/);
+  assert.match(html, /<code>Bilinear<\/code>|<code>torch\.nn\.Bilinear<\/code>/);
+  assert.match(html, /<a href="https:\/\/example\.org\/p">the paper<\/a>/);
+  // The summary of nn.Linear has a formula of its own.
+  assert.equal(html.match(/<math/g).length, 4);
+  assert.match(html, /After\./);
 });
