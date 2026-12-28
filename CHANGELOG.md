@@ -1,5 +1,15 @@
 # Change Log
 
+## 0.7.0 — Built-in text as the last resort
+
+- The cursor finds the documentation page in far more code. It now covers methods with several signatures such as `df.fillna`, methods that come from a base class, columns such as `df["a"].value_counts()`, results of calls, chains over several lines, `self.layer`, `super().__init__()` and strings. Before, these showed the editor's own hover with the built-in docstring. The view asks the editor's Python support for types and then opens the bundled page.
+- The editor's hover no longer appears while a page is being looked up. It is shown only when no page is found, as for your own functions.
+- Fitted attributes such as `clf.best_params_` open the page of their class at that attribute.
+- Texts that only point elsewhere, such as "Refer to numpy.mean for full documentation" or "In-place version of Tensor.add", are followed by the full text they point to. This affects about 5,000 pages.
+- Python's library reference is much fuller. About 5,900 names were added with their docs.python.org text, such as `parser.parse_args`, `os.environ`, `math.pi`, `urllib.request`, `socket` and `logging.handlers`.
+- Added about 990 names that the AI/ML projects document outside their public modules, such as `LightningCLI`, `optax.nadamw`, the statsmodels result classes and the attributes of Pillow images. The catalog has 103,149 entries.
+- About 3,000 pages that were labeled "Built-in documentation" are now matched with the official documentation, which lists them under another name. `import transformers` and other library names open the project's own introduction.
+
 ## 0.6.1 — Web links stand apart
 
 - Links to websites are easy to tell from links that open another page in the view. Web links are blue with a solid underline and a ↗ arrow, and hovering over one shows the site it opens. Links within the view are purple, with a dotted underline in running text. The exact colors come from your theme.

@@ -1,11 +1,13 @@
 """Check the conversion of project documentation, using a stand-in for a real project."""
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from documented_names import declarations, standard_library
 import guide_markdown as gm
 
 
@@ -54,6 +56,24 @@ class GuideMarkdownTest(unittest.TestCase):
         current = page()
         gm.code_mentions("``` python\nimport torch\nlayer = torch.nn.Linear(2, 3)\n```", current)
         self.assertIn("torch.nn.Linear", current.mentions)
+
+    def test_every_declared_name_is_listed_with_its_module(self):
+        text = ".. currentmodule:: lib.optim\n\n.. autosummary::\n   :toctree: made\n\n   Adam\n   ~lib.optim.SGD\n\nText\n\n" \
+               ".. autoclass:: Lion(params)\n\n```{eval-rst}\n.. attribute:: Lion.state\n```\n\n[[autodoc]] lib.Trainer\n"
+        self.assertEqual(list(declarations(text, "lib")), [
+            ("lib.optim.Adam", "autosummary"), ("lib.optim.SGD", "autosummary"), ("lib.optim.Lion", "autoclass"),
+            ("lib.optim.Lion.state", "attribute"), ("lib.Trainer", "autodoc")])
+
+    def test_the_library_reference_lists_members_with_their_class(self):
+        text = (".. module:: socket\n\n.. data:: AF_UNIX\n          AF_INET\n\n.. class:: socket(family)\n\n"
+                ".. method:: socket.recv(size)\n\n.. class:: Pool()\n\n   .. method:: join()\n   .. attribute:: size\n\n"
+                ".. method:: hidden.run()\n")
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "Doc" / "library").mkdir(parents=True)
+            (Path(folder) / "Doc" / "library" / "socket.rst").write_text(text)
+            self.assertEqual(standard_library(Path(folder)), {
+                "socket.AF_UNIX": "constant", "socket.AF_INET": "constant", "socket.socket": "class", "socket.socket.recv": "method",
+                "socket.Pool": "class", "socket.Pool.join": "method", "socket.Pool.size": "attribute"})
 
     def test_hand_written_api_text_gets_parameter_rows(self):
         spacy = gm.structure("Load it.\n\n| Name | Description |\n| --- | --- |\n| `name` | A name. <code>str</code> |\n"

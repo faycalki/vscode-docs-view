@@ -16,19 +16,23 @@ import functools
 import gzip
 import html
 import importlib
+import inspect
 import json
 import os
 import posixpath
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+import warnings
 import zipfile
 
 import pypandoc
 import yaml
 
+from documented_names import documented, standard_library
 import guide_markdown as gm
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -107,10 +111,13 @@ class Index:
 
     def __init__(self, data):
         self.names, self.aliases, self.cache = {}, {}, {}
+        self.silent = set()  # Entries without a docstring
         for file in data.glob("*.index.gz"):
             if "_guide." not in file.name:
                 for row in json.loads(gzip.decompress(file.read_bytes())):
                     self.names[row[0]] = row[7] if len(row) > 7 else ()
+                    if not row[2]:
+                        self.silent.add(row[0])
         for file in data.glob("*.alias.gz"):
             self.aliases.update(json.loads(gzip.decompress(file.read_bytes())))
         for name in list(self.names):
@@ -391,6 +398,12 @@ def spacy_details(text, page):
             page.mention(found, 3)
         if found and "__" not in name and len(parts[n + 1].strip()) > 40:
             page.details[found] = ("", parts[n + 1].strip())
+        if owner and re.match(r"#+ Attributes\b", parts[n]):
+            # Attributes share a table on the page about their class.
+            for attribute, about in re.findall(r"^\|\s*`(\w+)`[^|]*\|\s*(.+?)\s*\|\s*$", parts[n + 1], re.M):
+                found = page.project.find(f"{owner}.{attribute}")
+                if found:
+                    page.details.setdefault(found, ("", about.replace("\\|", "|")))
 
 
 def catboost_symbol(page):
@@ -526,6 +539,12 @@ def generated_pages(key, checkout):
     return ()
 
 
+def published_names(key, checkout, index):
+    """The entries that the website documents, including on pages that the guides leave out."""
+    names = {*generated_pages(key, checkout), *documented(key, checkout)}
+    return {"*"} if "*" in names else {found for name in names if (found := index.find(name))}
+
+
 def standard_library_members(names, documented):
     """Match inherited members of the standard library with the class whose text covers them.
 
@@ -553,9 +572,80 @@ def standard_library_members(names, documented):
             break
 
 
+def complete_standard_library(data, checkout):
+    """Give an entry to every name in Python's library reference. The index already has the most common modules."""
+    sys.path.insert(0, str(ROOT / "reference" / "scripts"))
+    import build_index
+    rows = json.loads(gzip.decompress((data / "python.index.gz").read_bytes()))
+    known = {row[0] for row in rows}
+    names = {name: kind for name, kind in standard_library(checkout).items() if name not in known}
+    fresh = build_index.Pack("python", {})
+    warnings.simplefilter("ignore")
+    modules = {name.rpartition(".")[0] for name, kind in names.items() if kind not in ("method", "attribute")}
+    for name in sorted(modules - known):
+        try:
+            fresh.add(name, name, build_index.doctext(importlib.import_module(name)), kind="module", bare=True)
+        except Exception:
+            fresh.add(name, name, "", kind="module", bare=True)  # Windows only, or not installed here
+    for name, kind in sorted(names.items()):
+        try:
+            value = build_index.locate(name)
+        except Exception:
+            value = None
+        plain = value is None or kind in ("constant", "attribute") and not inspect.isdatadescriptor(value)
+        if plain:
+            fresh.add(name, build_index.call_name(name), "", kind=kind, bare=True)
+        else:
+            fresh.add_obj(name, value, kind, bare=True)
+        if name not in fresh.rows:
+            fresh.add(name, build_index.call_name(name), "", kind=kind, bare=True)
+        if kind == "class" and isinstance(value, type):
+            bases = [f"{base.__module__.lstrip('_')}.{base.__qualname__}" for base in value.__mro__[1:] if base is not object]
+            bases = [base for base in bases if base in known or base in names]
+            if bases:
+                fresh.rows[name].append(bases)
+    if not fresh.rows:
+        return 0
+    count = json.loads((data / "catalog.json").read_text(encoding="utf-8"))
+    chunk = next(item["chunk"] for item in count["packs"] if item["id"] == "python")
+    bodies = []
+    for n in range(len(list(data.glob("python.doc.*.gz")))):
+        bodies += json.loads(gzip.decompress((data / f"python.doc.{n}.gz").read_bytes()))
+    for row in fresh.rows.values():
+        row[3] += len(bodies)
+    bodies += list(fresh.docs)
+    rows = sorted(rows + list(fresh.rows.values()), key=lambda row: row[0].lower())
+    (data / "python.index.gz").write_bytes(pack(rows))
+    for n in range(0, len(bodies), chunk):
+        (data / f"python.doc.{n // chunk}.gz").write_bytes(pack(bodies[n:n + chunk]))
+    print(f"Python: {len(fresh.rows)} more entries", flush=True)
+    return len(rows)
+
+
 def pack(value):
     raw = json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode()
     return gzip.compress(raw, compresslevel=9, mtime=0)
+
+
+def same_text(names, published, spots, data, key):
+    """Extend what the website says to the other names of the same function, such as optax.huber_loss."""
+    rows = json.loads(gzip.decompress((data / f"{key}.index.gz").read_bytes()))
+    twins = {}
+    for row in rows:
+        if row[2] and row[6] in ("function", "class", "callable", "method"):
+            twins.setdefault((row[0].rpartition(".")[2], row[3]), []).append(row[0])
+    for group in twins.values():
+        shown = next((name for name in group if name in spots), None)
+        if shown:
+            for name in group:
+                spots.setdefault(name, spots[shown])
+        elif any(name in published or name.rpartition(".")[0] in published for name in group):
+            published |= set(group)
+    if key == "torchvision":
+        # The page of a model also has the weights that it can load.
+        models = {name.rpartition(".")[2].lower() for name in published if ".models." in name}
+        published |= {name for name in names if name.endswith("_Weights")
+                      and name.rpartition(".")[2][:-len("_Weights")].lower() in models}
 
 
 def write(key, results, data, label, version, also_published=()):
@@ -595,6 +685,9 @@ def write(key, results, data, label, version, also_published=()):
         for symbol, source in list(standard_library_members(names, spots)):
             spots[symbol] = spots[source]
             calls[symbol] = calls.get(source, [])
+    if "_tutorials" not in key and "*" not in published:
+        names = [row[0] for row in json.loads(gzip.decompress((data / f"{key}.index.gz").read_bytes()))]
+        same_text(names, published, spots, data, key)
     (data / f"{name}.index.gz").write_bytes(pack(rows))
     (data / f"{name}.links.gz").write_bytes(pack({"mentions": places, "details": spots, "published": sorted(published),
                                                       "calls": {name: found for name, found in sorted(calls.items()) if found}}))
@@ -627,6 +720,8 @@ def main():
             fetch(key, checkouts / key)
             if key in LABELS:  # The other licenses come with the packages.
                 shutil.copy(checkouts / key / "LICENSE", ROOT / "reference" / "licenses" / f"{key}.txt")
+        if "python" in keys:
+            packs["python"]["count"] = complete_standard_library(data, checkouts / "python") or packs["python"]["count"]
         with ProcessPoolExecutor(4) as pool:
             shares = {key: 4 if key in ("torch", "torch_tutorials", "transformers", "lightning", "statsmodels", "jax",
                                         "torchmetrics", "PIL", "cv2", "skimage", "catboost", "flax", "python") else 1 for key in keys}
@@ -638,7 +733,7 @@ def main():
             tag = PROJECTS[key][1]
             label = LABELS.get(key, base["label"])
             packs[key + "_guide"] = write(key, results, data, label, base["version"] if tag and key != "onnxruntime" else "",
-                                          generated_pages(key, checkouts / key))
+                                          published_names(key, checkouts / key, Index(data)))
         manifest["packs"] = list(packs.values())
         (data / "catalog.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         temporary_archive = ARCHIVE.with_suffix(".tmp")

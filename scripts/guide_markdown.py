@@ -263,7 +263,9 @@ def rst_directive(name, argument, options, body, page, depth):
         return listed([target, *(f"{target}.{m}" for m in members)], page) + [""] + inner()
     if base in DECLARATIONS and argument:
         calls = [argument]
-        while body and re.match(r"[\w.]+\(.*\)|" + re.escape(argument.split("(")[0]) + "$", body[0].strip()):
+        # Constants and node classes are often listed under each other without any arguments.
+        plain_names = r"|[A-Za-z_][\w.]*$" if page.project.key == "python" and base in ("data", "class", "attribute") else ""
+        while body and re.match(r"[\w.]+\(.*\)|" + re.escape(argument.split("(")[0]) + "$" + plain_names, body[0].strip()):
             calls.append(body.pop(0).strip())  # Other ways to call it
         name = argument.split("(")[0].split(":")[0].removeprefix("async ").strip()
         named = {call.split("(")[0].strip(): page.reference(call.split("(")[0].split(":")[0].strip(), 3, exact=True) for call in calls}
@@ -276,7 +278,9 @@ def rst_directive(name, argument, options, body, page, depth):
             page.outline = True
             plain = "\n".join(inner_of(name, body, page, depth)).strip()
             page.outline = False
-        if found and len(plain) > (80 if page.project.key != "python" else 12):
+        # Short text still says more than no docstring at all.
+        brief = page.project.key == "python" or found in page.project.index.silent
+        if found and len(plain) > (12 if brief else 80):
             for symbol in {found, *filter(None, named.values())}:
                 page.details[symbol] = (argument, plain)
                 page.calls[symbol] = [call for call in calls if named.get(call.split("(")[0].strip()) in (symbol, None)] or calls

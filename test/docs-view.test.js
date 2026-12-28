@@ -146,6 +146,18 @@ test('both tabs climb a dotted name and move back and forward through their own 
   assert.equal(view.last().forward, 'torch.nn');
 });
 
+test('the text of the editor waits until no page has been found', async () => {
+  const view = setup();
+  let found;
+  view.move(new Promise((resolve) => { found = resolve; }), ['<p>Built-in text</p>']);
+  await settle();
+  assert.equal(view.last().type, 'noContent');
+  found(page('pandas.DataFrame.fillna'));
+  await settle();
+  assert.equal(view.last().reference, 'pandas.DataFrame.fillna');
+  assert.equal(view.last().hover, '<p>Built-in text</p>');
+});
+
 test('typing and refreshes keep the page being read, and a new symbol starts from it', async () => {
   const view = setup();
   view.move(page('torch.nn.Linear'), [], 'Linear');

@@ -45,6 +45,13 @@ const POPULAR = new Set([...START, 'numpy.array', 'numpy.where', 'pandas.read_cs
   'keras.Sequential', 'tensorflow.constant', 'tensorflow.data.Dataset', 'jax.jit', 'jax.grad',
   'xgboost.XGBClassifier', 'lightgbm.LGBMClassifier', 'cv2.imread', 'optuna.create_study',
   'builtins.range', 'builtins.enumerate', 'builtins.zip']);
+// The first page of the documentation, for projects whose list of pages has no text of its own.
+const HOMES = {sentence_transformers: 'sentence_transformers:quickstart', keras: 'keras:Getting started', flax: 'flax:NNX',
+  lightning: 'lightning:PyTorch Lightning', 'lightning.pytorch': 'lightning:PyTorch Lightning', spacy: 'spacy:usage',
+  'flax.nnx': 'flax:NNX', 'flax.linen': 'flax:Linen', einops: 'einops:1-einops-basics', catboost: 'catboost:concepts/python-quickstart'};
+// These constants have no text of their own. The page about tensor attributes has the table of all types.
+const DTYPES = /^torch\.(?:bfloat16|float(?:16|32|64)?|half|double|u?int(?:8|16|32|64)|short|int|long|bool|complex(?:32|64|128)|cfloat|cdouble)$/;
+const REFERRAL = /^(?:[^\n]{0,40}\b)?(?:[Ss]ee|[Rr]efer to|[Aa]lias (?:of|for)|(?:[Ii]n|[Oo]ut-of)-place version of|[Ee]quivalent to)\s+(?:the )?(?:documentation (?:of|for|in) )?(?::[\w:]+:)?`+~?\.?([\w.]+)(?:\(\))?`/m;
 const BASES = {
   python: 'https://docs.python.org/3/search.html', numpy: 'https://numpy.org/doc/stable/search.html',
   pandas: 'https://pandas.pydata.org/docs/search.html', scipy: 'https://docs.scipy.org/doc/scipy/reference/search.html',
@@ -103,6 +110,9 @@ function subsequence(needle, haystack) {
 const WEIGHT = {python: 4, numpy: 4, pandas: 4, sklearn: 4, scipy: 4, matplotlib: 4, seaborn: 4, torch: 4,
   transformers: 2, tensorflow: 2, keras: 2, jax: 2};
 
+// The library reference of Python also covers modules that few programs use, such as ast and msilib.
+const COMMON = /^(?:Python: |(?:builtins|argparse|asyncio|collections|contextlib|copy|csv|dataclasses|datetime|enum|functools|glob|itertools|json|logging|math|os|pathlib|pickle|random|re|shutil|statistics|string|subprocess|sys|tempfile|threading|time|typing|urllib)(?:\.|$))/;
+
 class Entry {
   constructor(row, pack) {
     const [name, sig, summary, doc, tags, link, kind, bases] = row;
@@ -125,7 +135,7 @@ class Entry {
       .replace(/^pandas\.core\.groupby\.generic\.(dataframegroupby|seriesgroupby)\./, 'pandas.api.typing.$1.');
     this.leaf = this.topic || this.guide ? this.key : this.key.slice(this.key.lastIndexOf('.') + 1);
     this.priority = (POPULAR.has(name) ? 20 : 0) + (this.key.startsWith('builtins.') ? 7 : 0)
-      + (WEIGHT[pack.library || pack.id] || 0) - Math.min(6, this.key.split('.').length);
+      + (pack.id === 'python' && !COMMON.test(name) ? 0 : WEIGHT[pack.library || pack.id] || 0) - Math.min(6, this.key.split('.').length);
   }
   // Only searches need these, and cursor lookups should not wait for them.
   get cleanName() { return this.keep('cleanName', words(this.topic ? this.name.slice(8) : this.name)); }
@@ -231,6 +241,7 @@ class Catalog {
   find(name, depth = 0) {
     const exact = this.names.get(name);
     if (exact || depth > 8) return exact;
+    if (DTYPES.test(name)) return this.names.get('torch:tensor_attributes');
     if (this.aliases.has(name)) return this.find(this.aliases.get(name), depth + 1);
     for (const [from, to] of MOVED) {
       if (name === from || name.startsWith(from + '.')) return this.find(to + name.slice(from.length), depth + 1);
@@ -275,7 +286,7 @@ class Catalog {
     return owner?.kind === 'class' ? this.ancestorsOf(owner).map(b => b.name + '.' + e.leaf) : [];
   }
   // Hand-written API text and the guides that explain a symbol, from the project's own documentation.
-  async related(name) {
+  async related(name, follow = true) {
     const e = this.names.get(name);
     const found = {official: '', guides: [], inherited: [], published: false};
     if (!e || e.guide) return found;
@@ -300,23 +311,41 @@ class Catalog {
       if (Object.hasOwn(mentions, name)) found.guides.push(...mentions[name].map(n => pages.get(n)).filter(Boolean));
     }
     // The page about a module usually carries its name.
-    let same = this.names.get(e.pack.id + ':' + name) || this.names.get(name.replace('.', ':')) ||
-      this.names.get(name.replace('.', ':').replace(/\./g, '/')) ||
-      (e.kind === 'module' && this.names.get(name.replace('.', ':API/').replace(/\./g, '/')));
+    const place = name.replace('.', ':');
+    let same = [e.pack.id + ':' + name, place, place.replace(/\./g, '/'), e.kind === 'module' && place.replace(':', ':API/').replace(/\./g, '/')]
+      .map(n => this.names.get(n)).find(g => g?.guide);
     same ||= e.kind === 'module' && this.guidePacks(e).flatMap(p => [...this.pages(p).values()])
       .find(g => g.title === name || (g.title.startsWith(name + ' ') && /\bmodule\b/.test(g.title)));
-    if (same?.guide) found.guides = [same, ...found.guides.filter(g => g !== same)];
+    if (same) found.guides = [same, ...found.guides.filter(g => g !== same)];
     // A module's own page on the website replaces its docstring.
-    const home = e.kind === 'module' && (same || (name === e.pack.id && this.names.get(name + ':')));
-    if (home?.guide && home.doc >= 0 && !found.official) {
+    const home = e.kind === 'module' && (same || (name === e.pack.id && [HOMES[name], name + ':'].map(n => this.names.get(n)).find(g => g?.doc >= 0)));
+    if (home && home.doc >= 0 && !found.official) {
       found.official = await this.body(home.name);
       found.home = home;
     }
+    const referred = !found.official && follow && await this.referred(e);
+    if (referred) found.referred = referred;
     // Subclasses often leave the arguments of their base class out.
     if (e.kind === 'class') {
       found.inherited = await Promise.all(this.ancestorsOf(e).map(async base => ({entry: base, body: await this.body(base.name)})));
     }
     return found;
+  }
+  // The text of torch.Tensor.add_ says only that it is the in-place version of Tensor.add, which says to see torch.add.
+  async referred(e) {
+    let from = e;
+    for (let hops = 0; hops < 4; hops++) {
+      const text = (await this.body(from.name)).replace(/^\w[\w.]*\([^\n]*\n+/, '').trim();
+      const target = text.length < 400 && REFERRAL.exec(text)?.[1].replace(/\.$/, '');
+      if (!target) break;
+      const library = from.name.split('.', 1)[0], owner = this.parentOf(from);
+      const next = [target, library + '.' + target, owner + '.' + target].map(n => this.find(n)).find(n => n && n !== from && n !== e && !n.guide && n.kind !== 'module');
+      if (!next) break;
+      from = next;
+    }
+    if (from === e) return undefined;
+    const { official, calls } = await this.related(from.name, false);
+    return {entry: from, body: await this.body(from.name), official, calls};
   }
   pages(pack) {
     pack.pages ||= new Map(this.entries.filter(e => e.pack === pack && e.doc >= 0).map(e => [e.doc, e]));
@@ -324,7 +353,7 @@ class Catalog {
   }
   static async load(bundled, overlay) {
     const packs = new Map((await readPacks(bundled)).map(p => [p.id, p]));
-    if (overlay) for (const p of await readPacks(overlay, true)) packs.set(p.id, p);
+    if (overlay) for (const p of await readPacks(overlay, true)) packs.set(p.id, {...p, base: packs.get(p.id)});
     const selected = [...packs.values()];
     const entries = await Promise.all(selected.map(async p => {
       const rows = await unzipJSON(path.join(p.root, p.id + '.index.gz'));
@@ -335,7 +364,13 @@ class Catalog {
         for (const row of rows) row[6] ||= kinds.get(row[0]) || 'symbol';
       }
       if (rows.length !== p.count) throw new Error('Incomplete index for ' + p.label + '.');
-      return rows.map(row => new Entry(row, p));
+      const found = rows.map(row => new Entry(row, p));
+      if (p.local && p.id === 'python' && p.base) {
+        // An index of your interpreter covers fewer modules than docs.python.org does.
+        const names = new Set(rows.map(row => row[0]));
+        for (const row of await unzipJSON(path.join(p.base.root, p.id + '.index.gz'))) if (!names.has(row[0])) found.push(new Entry(row, p.base));
+      }
+      return found;
     }));
     const aliases = await Promise.all(selected.filter(p => p.aliases)
       .map(p => unzipJSON(path.join(p.root, p.id + '.alias.gz'))));

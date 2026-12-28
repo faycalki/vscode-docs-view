@@ -190,6 +190,8 @@ SKIP = {"test", "tests", "testmod", "testfile", "Tester", "PytestTester", "bench
 STDLIB_FOREIGN = {"posix", "nt", "posixpath", "ntpath", "genericpath", "_io", "_datetime",
                   "_collections", "_functools", "_operator", "_stat", "_thread", "_sqlite3"}
 STARTER = Path(__file__).with_name("cards.json")
+# Names that the projects document in places that a walk through their public modules does not reach.
+DOCUMENTED = Path(__file__).with_name("documented.json")
 CHUNK = 64
 
 
@@ -508,6 +510,7 @@ class Pack:
                     self.aliases.setdefault(path, name)
                 if inspect.isclass(obj):
                     classes.append((name, obj))
+        self.documented(public, classes)
         for name, cls in classes:
             if type(cls).__name__ == "tensortype":  # torch.FloatTensor and other legacy names.
                 self.rows[name].append(["torch.Tensor"])
@@ -519,6 +522,44 @@ class Pack:
         docs = list(self.docs)
         for name in [n for n, row in self.rows.items() if row[6] == "module" and n not in used and not docs[row[3]]]:
             del self.rows[name]
+
+    def documented(self, public, classes):
+        """Add what the project's website documents and the walk has missed."""
+        if not DOCUMENTED.exists():
+            return
+        names = json.loads(DOCUMENTED.read_text(encoding="utf-8")).get(self.key, {})
+        for name in [*names.get("objects", ()), *names.get("described", ())]:
+            if name in self.rows or name in self.aliases:
+                continue
+            try:
+                obj = locate(name)
+            except Exception:
+                # The website has its own text for some names that only exist on an instance.
+                if name in names.get("described", ()):
+                    self.add(name, call_name(name), "", kind="attribute", bare=True)
+                continue
+            plain = isinstance(obj, (bool, int, float, str, bytes, list, tuple, dict, set, types.NoneType))
+            if isinstance(obj, types.ModuleType):
+                if obj.__name__ in self.rows and obj.__name__ != name:
+                    self.aliases[name] = obj.__name__
+                elif doctext(obj):
+                    self.add(name, name, doctext(obj), kind="module")
+            elif id(obj) in public and not plain:
+                self.aliases[name] = public[id(obj)]
+            elif plain or not (callable(obj) or doctext(obj) != doctext(type(obj))):
+                own = "" if plain else doctext(obj)
+                if own or name in names.get("described", ()):
+                    self.add(name, call_name(name), own, kind="attribute", bare=True)
+            else:
+                self.add_obj(name, obj, "attribute" if inspect.isdatadescriptor(obj) else None,
+                             bare=inspect.isclass(obj) or name in names.get("described", ()))
+                if name in self.rows and not plain:
+                    public[id(obj)] = name
+                    path = f"{getattr(obj, '__module__', '')}.{getattr(obj, '__qualname__', '')}"
+                    if path != name and path.split(".")[0] in MODULES and "<" not in path:
+                        self.aliases.setdefault(path, name)
+                    if inspect.isclass(obj):
+                        classes.append((name, obj))
 
     def own_members(self, name, cls, public):
         bases, folded = [], [cls]
@@ -564,6 +605,20 @@ class Pack:
             packed(root / (self.key + ".alias.gz"), names)
         return dict(id=self.key, label=LABELS[self.key], version=version, count=len(rows),
                     kind=kind, chunk=CHUNK, aliases=bool(self.aliases), skippedModules=self.missing)
+
+
+def locate(name):
+    """Import a dotted name, whichever of its parts are modules."""
+    parts = name.split(".")
+    for cut in range(len(parts), 0, -1):
+        try:
+            value = importlib.import_module(".".join(parts[:cut]))
+        except ImportError:
+            continue
+        for part in parts[cut:]:
+            value = getattr(value, part)
+        return value
+    raise ImportError(name)
 
 
 def installed_version(key):

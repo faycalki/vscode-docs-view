@@ -41,7 +41,8 @@ GROUPS = {
     },
 }
 # Imported by documented modules, without being documented themselves.
-EXTRAS = {"pytorch": ["sentencepiece", "tensorboard", "onnxscript"]}
+EXTRAS = {"pytorch": ["sentencepiece", "tensorboard", "onnxscript", "jsonargparse[signatures]"],
+          "classical": ["dask[dataframe]", "distributed"]}
 COLLECT = """
 import importlib.metadata as m, json, re, sys
 found = {}

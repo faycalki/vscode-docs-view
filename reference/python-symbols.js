@@ -259,7 +259,14 @@ function returnType(value) {
 function resolve(doc, pos, catalog, previous = []) {
   const current = analyze(doc),
     token = symbolAt(current.lines[pos.line] || '', pos.character);
-  if (!token) return null;
+  if (!token) {
+    // Text in quotes is a str, as in ", ".join(names).
+    const raw = doc.getText().split(/\r?\n/)[pos.line] || '';
+    const method = [...(current.lines[pos.line] || '').matchAll(/\.\s*([A-Za-z_]\w*)/g)].find(
+      (m) => m.index < pos.character && pos.character <= m.index + m[0].length
+    );
+    return (method && /["']\s*$/.test(raw.slice(0, method.index)) && catalog.names.get('builtins.str.' + method[1])) || null;
+  }
 
   function lookup(name, scope, row, cell, depth) {
     if (depth > 16) return null;
@@ -314,19 +321,4 @@ function resolve(doc, pos, catalog, previous = []) {
   return (name && catalog.find(name)) || null;
 }
 
-function fromDefinition(uri, leaf, catalog) {
-  const m = /(?:^|\/)(?:site-packages|dist-packages)\/([\w]+)\/(.*)\.pyi?$/.exec(
-    uri.replace(/\\/g, '/')
-  );
-  if (!m || !leaf) return null;
-  const module = [m[1], ...m[2].split('/').filter((x) => x !== '__init__')].join('.');
-  const direct = catalog.find(module + '.' + leaf);
-  if (direct) return direct;
-  if (module === 'torch._C._VariableFunctions') return catalog.find('torch.' + leaf) || null;
-  if (/^numpy\._?core\.multiarray$/.test(module) && leaf === 'where')
-    return catalog.names.get('numpy.where') || null;
-  // Private implementation modules often implement several public methods with the same name.
-  const matches = catalog.entries.filter((e) => e.pack.id === m[1] && e.name.split('.').pop() === leaf);
-  return matches.length === 1 ? matches[0] : null;
-}
-module.exports = { analyze, resolve, symbolAt, fromDefinition, keywordCall, cellStart };
+module.exports = { analyze, resolve, keywordCall, cellStart };

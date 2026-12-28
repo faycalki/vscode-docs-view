@@ -454,17 +454,27 @@ function docstringParts(entry, body, refer) {
 
 function formatEntry(entry, body, catalog, related = {}) {
   if (entry.guide) return formatGuide(entry, body, catalog);
-  const { official, home, published, calls, inherited = [], guides: linked = [] } = related;
+  const { official, home, published, calls, referred, inherited = [], guides: linked = [] } = related;
   // The website of Python names the arguments the way its text does. Other references leave some signatures out.
   const called = calls && (entry.pack.id === 'python' || !entry.sig?.includes('('));
   const callee = (entry.sig?.split('(')[0] || entry.name).replace(/^builtins\./, '');
   const sig = called ? calls.map((call) => call.replace(/^[^(]*/, callee)).join('\n') : entry.sig || '';
   const refer = linker(entry, catalog);
-  const parts = official
-    ? markdownSections(official, catalog)
-        .filter((s) => s.html.trim())
-        .map((s) => ({ ...s, html: '<div class="ref-markdown">' + summarized(s.html, catalog) + '</div>', open: !/^Method call format/.test(s.title) }))
-    : docstringParts(entry, body, refer);
+  const officialParts = (text) =>
+    markdownSections(text, catalog)
+      .filter((s) => s.html.trim())
+      .map((s) => ({ ...s, html: '<div class="ref-markdown">' + summarized(s.html, catalog) + '</div>', open: !/^Method call format/.test(s.title) }));
+  const parts = official ? officialParts(official) : docstringParts(entry, body, refer);
+  if (referred) {
+    // A text that only names another function is followed by the text of that function.
+    const { entry: source, body: text } = referred;
+    const summary = source.summary && !referred.official ? '<p class="ref-summary">' + inline(summarize(source.summary), linker(source, catalog)) + '</p>' : '';
+    const form = source.sig && source.sig !== sig ? '<pre class="ref-signature"><code>' + markedCode(source.sig) + '</code></pre>' : '';
+    parts.push(
+      { title: '', html: '<p class="ref-from">From ' + openLink(source.name, source.name) + ':</p>' + form + summary },
+      ...(referred.official ? officialParts(referred.official) : docstringParts(source, text, linker(source, catalog)))
+    );
+  }
   const args = new Set(sig.split(called ? '\n' : /$^/).flatMap((call) => [...argumentsOf(call)])),
     params = new Set();
   const collect = (html) => {
@@ -531,13 +541,17 @@ function formatEntry(entry, body, catalog, related = {}) {
   } else if (entry.kind === 'class') heading = '<strong class="ref-owner">' + heading + '</strong>';
   const origin = official
     ? 'Official documentation'
-    : entry.pack.local
-      ? 'Your environment'
-      : published
-        ? 'Official API reference'
+    : published
+      ? 'Official API reference' + (entry.pack.local ? ', from your environment' : '')
+      : entry.pack.local
+        ? 'Your environment'
         : entry.pack.kind === 'starter'
           ? 'Starter reference'
-          : 'Built-in documentation';
+          : parts.some((part) => part.html.trim()) || entry.summary
+            ? 'Built-in documentation'
+            : entry.kind === 'module'
+              ? 'Contents'
+              : 'No description available';
   const quick = parts.findIndex((s) => /^quick example/i.test(s.title));
   const jumps = [
     ['Parameters', parts.findIndex((s) => isParam(s.title))],

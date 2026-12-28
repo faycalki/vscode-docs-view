@@ -5,11 +5,11 @@ const test = require('node:test'),
 const { Catalog } = require('../reference/catalog');
 const {
   resolve,
-  fromDefinition,
   analyze,
   keywordCall,
   cellStart
 } = require('../reference/python-symbols');
+const { fromEditor, moduleOf, receiverAt } = require('../reference/editor-symbols');
 const { formatEntry } = require('../reference/format');
 let c;
 test.before(async () => {
@@ -83,16 +83,86 @@ test('comments, strings, unsupported receivers and local names defer to the edit
   assert.equal(at('le|n(x)'), 'builtins.len');
   assert.equal(at('i|f x:\n    pass'), 'Python: if');
 });
-test('definition fallback only accepts unambiguous installed symbols', () => {
-  assert.equal(
-    fromDefinition('/p/site-packages/numpy/_core/multiarray.py', 'where', c)?.name,
-    'numpy.where'
-  );
-  assert.equal(fromDefinition('/project/numpy/multiarray.py', 'where', c), null);
-  assert.equal(fromDefinition('/p/site-packages/sklearn/base.py', 'fit', c), null);
+// A language server that knows where the names in the code are defined. Rows of the code are found by their text.
+async function through(source, { definition = {}, type = {}, hover = {}, files = {} }) {
+  const offset = source.indexOf('|'),
+    text = source.replace('|', ''),
+    lines = text.split('\n'),
+    prefix = source.slice(0, offset).split('\n');
+  const wordOf = ({ line, character }) => /^\w+/.exec(lines[line].slice(character))?.[0];
+  const place = (found) =>
+    [found || []].flat().map((spot) => {
+      const [path, row] = spot.split('#');
+      return { path, line: (path === 'here' ? lines : files[path] || []).findIndex((line) => line.includes(row)) };
+    });
+  const found = await fromEditor({
+    doc: document(text),
+    pos: { line: prefix.length - 1, character: prefix.at(-1).length },
+    catalog: c,
+    editor: {
+      places: async (kind, pos) => place((kind === 'type' ? type : definition)[wordOf(pos)]),
+      hover: async (pos) => hover[wordOf(pos)] || '',
+      read: async ({ path }) => (path === 'here' ? lines : files[path] || [])
+    }
+  });
+  return found && found.entry.name + (found.parameter ? ' #' + found.parameter : '');
+}
+const SITE = '/p/lib/python3.12/site-packages/';
+const FILES = {
+  [SITE + 'pandas/core/generic.py']: ['class NDFrame:', '    @overload', '    def fillna(self, value): ...', '', '    @overload', '    def fillna(self, value, inplace): ...'],
+  [SITE + 'pandas/core/frame.py']: ['class DataFrame(NDFrame):', '    def reset_index(self): ...'],
+  [SITE + 'sklearn/ensemble/_forest.py']: ['class BaseForest:', '    def fit(self, X, y):', '        if X:', '            self.estimators_ = []', 'class RandomForestClassifier(BaseForest):'],
+  [SITE + 'torch/_tensor.py']: ['class Tensor:', '    def backward(self): ...'],
+  [SITE + 'torch/nn/modules/module.py']: ['class Module:', '    def __init__(self): ...', '    def eval(self): ...'],
+  [SITE + 'torch/nn/modules/linear.py']: ['class Linear(Module):'],
+  '/ext/dist/typeshed-fallback/stdlib/builtins.pyi': ['class str:', '    def split(self, sep): ...', '    def split(self): ...']
+};
+test('the types that the editor knows lead to the official page', async () => {
+  const know = (rest) => ({ files: FILES, ...rest });
+  const generic = [SITE + 'pandas/core/generic.py#fillna(self, value)', SITE + 'pandas/core/generic.py#inplace'];
+  const frame = { df: SITE + 'pandas/core/frame.py#class DataFrame' };
+  // Overloads, base classes and columns.
+  assert.equal(await through('df = load()\ndf.fil|lna(0)', know({ definition: { fillna: generic }, type: frame })), 'pandas.DataFrame.fillna');
+  assert.equal(await through('df = load()\ndf["a"].fil|lna(0)', know({ definition: { fillna: generic }, type: frame })), 'pandas.Series.fillna');
+  assert.equal(await through('df = load()\ndf[["a", "b"]].fil|lna(0)', know({ definition: { fillna: generic }, type: frame })), 'pandas.DataFrame.fillna');
+  const forest = { definition: { fit: SITE + 'sklearn/ensemble/_forest.py#def fit', estimators_: SITE + 'sklearn/ensemble/_forest.py#self.estimators_' },
+    type: { model: SITE + 'sklearn/ensemble/_forest.py#class RandomForestClassifier' } };
+  assert.equal(await through('model = make()\nmodel.fi|t(X, y)', know(forest)), 'sklearn.ensemble.RandomForestClassifier.fit');
+  assert.equal(await through('model = make()\nmodel.estim|ators_', know(forest)), 'sklearn.ensemble.RandomForestClassifier #estimators_');
+  // Results of calls, chains over several lines, inherited constructors and the user's own variables.
+  assert.equal(await through('loss = f(x)\nloss.back|ward()', know({ definition: { backward: SITE + 'torch/_tensor.py#def backward' } })), 'torch.Tensor.backward');
+  assert.equal(await through('(a ** 2).su|m()', know({ definition: { sum: SITE + 'torch/_C/__init__.pyi#def sum' }, hover: { sum: '```python\ndef sum()\n```\n---\nOther words.' },
+    files: { [SITE + 'torch/_C/__init__.pyi']: ['class TensorBase:', '    def sum(self): ...'] } })), 'torch.Tensor.sum');
+  assert.equal(await through('(\n  load("a")\n  .reset_in|dex()\n)', know({ definition: { reset_index: SITE + 'pandas/core/frame.py#def reset_index' },
+    hover: { load: '```python\n(function) def load(path) -> DataFrame\n```' } })), 'pandas.DataFrame.reset_index');
+  assert.equal(await through('class Net(Module):\n  def __init__(self):\n    super().__in|it__()', know({ definition: { __init__: SITE + 'torch/nn/modules/module.py#def __init__' } })), 'torch.nn.Module');
+  assert.equal(await through('self.fc = make()\nself.f|c', know({ definition: { fc: 'here#self.fc = make' }, type: { fc: SITE + 'torch/nn/modules/linear.py#class Linear' } })), 'torch.nn.Linear');
+  assert.equal(await through('name = f()\nname.spl|it(",")', know({ definition: { split: ['/ext/dist/typeshed-fallback/stdlib/builtins.pyi#split(self, sep)',
+    '/ext/dist/typeshed-fallback/stdlib/builtins.pyi#split(self):'] } })), 'builtins.str.split');
+  assert.equal(await through('wh|ere(x)', know({ definition: { where: SITE + 'numpy/_core/multiarray.py#' } })), 'numpy.where');
+  assert.equal(await through('si|n(x)', know({ definition: { sin: SITE + 'jax/_src/lax/lax.py#' } })), 'jax.lax.sin');
+  // Without types, a name counts only when a library that the code imports gives it one meaning.
+  assert.equal(await through('import matplotlib.pyplot as plt\naxes[0].set_ti|tle("a")', know({ hover: { set_title: '```python\n(function) set_title: Any\n```' } })), 'matplotlib.axes.Axes.set_title');
+});
+test('the text of the editor stays for the user\'s own code and for unknown libraries', async () => {
+  const own = { definition: { fit: 'here#def fit' }, hover: { fit: '```python\n(function) def fit(x)\n```\n---\nMine.' } };
+  assert.equal(await through('def fit(x):\n  "Mine."\nfi|t(1)', own), null);
+  assert.equal(await through('def fit(x):\n  return x.fi|t', {}), null);
+  assert.equal(await through('import pandas\nimport other\nother.gro|upby(1)', {}), null);
+  assert.equal(await through('import torch\nf(x).sp|lit(",")', {}), null);
+  assert.equal(await through('n = 1\nn|', { definition: { n: 'here#n = 1' }, type: { n: '/ext/typeshed/stdlib/builtins.pyi#class int' }, files: { '/ext/typeshed/stdlib/builtins.pyi': ['class int:'] } }), null);
+  assert.equal(await through('x.g|et()', { definition: { get: SITE + 'requests/api.py#def get' }, files: { [SITE + 'requests/api.py']: ['def get(url): ...'] } }), null);
+  // Several estimators have a method called fit. Its base class alone does not say which one is meant.
+  assert.equal(await through('x.fi|t()', { definition: { fit: SITE + 'sklearn/base.py#def fit' }, files: { [SITE + 'sklearn/base.py']: ['class Mixin:', '    def fit(self): ...'] } }), null);
+  assert.equal(moduleOf('/project/numpy/multiarray.py'), null);
+  assert.equal(moduleOf('c:\\Python312\\Lib\\json\\__init__.py'), 'json');
+  assert.equal(moduleOf('/e/ms-python.vscode-pylance/dist/bundled/stubs/sklearn/base.pyi'), 'sklearn.base');
+  assert.equal(moduleOf('/v/site-packages/pandas-stubs/core/frame.pyi'), 'pandas.core.frame');
+  assert.deepEqual(receiverAt(['a = f(', '  x)[0]', '  .mean()'], { line: 2, character: 4 }),
+    { position: { line: 0, character: 4 }, name: 'f', suffix: 'item', several: false });
 });
 test('offline search, signatures, bodies and environment-independent counts', async () => {
-  assert.equal(c.packs.filter((p) => p.kind !== 'guides').reduce((sum, pack) => sum + pack.count, 0), 96226);
+  assert.equal(c.packs.filter((p) => p.kind !== 'guides').reduce((sum, pack) => sum + pack.count, 0), 103149);
   for (const [query, expected] of [
     ['np.where', 'numpy.where'],
     ['df.groupby', 'pandas.DataFrame.groupby'],
@@ -222,16 +292,15 @@ test('cursor lookup follows re-exports, inherited members and moved packages', (
     ['import torch\nx = torch.randn(3).view(-1)\nx.su|m()', 'torch.Tensor.sum'],
     ['import tensorflow as tf\ntf.keras.layers.De|nse(4)', 'keras.layers.Dense'],
     ['from tensorflow import keras\nm = keras.Sequential()\nm.fi|t(x)', 'keras.Model.fit'],
+    ['"a, b".spl|it(",")', 'builtins.str.split'],
+    ['import torch\nx.to(torch.floa|t32)', 'torch:tensor_attributes'],
     ['import pytorch_lightning as pl\npl.Trai|ner()', 'lightning.Trainer'],
     ['from transformers import AutoTokenizer\nt = AutoTokenizer.from_pretrained("x")\nt.apply_chat_temp|late(m)',
       'transformers.PreTrainedTokenizerBase.apply_chat_template'],
     ['from transformers import AutoModelForCausalLM as A\nm = A.from_pretrained("x")\nm.gener|ate()',
       'transformers.GenerationMixin.generate']
   ]) assert.equal(at(code), name, code);
-  assert.equal(
-    fromDefinition('/p/site-packages/transformers/models/bert/modeling_bert.py', 'BertModel', c)?.name,
-    'transformers.BertModel'
-  );
+  assert.equal(c.find('transformers.models.bert.modeling_bert.BertModel').name, 'transformers.BertModel');
   for (const [query, name] of [
     ['nn.Linear.state_dict', 'torch.nn.Module.state_dict'],
     ['tf.keras.layers.Dense', 'keras.layers.Dense'],
@@ -320,6 +389,23 @@ test('symbols list the guides that explain them and show the official text inste
   assert.ok((await show('torch.nn.Linear.reset_parameters')).html.includes('used in <code>__init__</code>.'));
 });
 
+test('texts that only name another function are followed by its text, and other names of a page share it', async () => {
+  const mean = (await show('numpy.ndarray.mean')).html;
+  assert.match(mean, /From <button data-ref-open="numpy.mean"[^]*data-params="axis"/);
+  // Tensor.add_ is the in-place version of Tensor.add, which points at torch.add.
+  assert.match((await show('torch.Tensor.add_')).html, /From <button data-ref-open="torch.add"[^]*data-params="alpha"/);
+  assert.match((await show('optax.huber_loss')).html, /· Official API reference</);
+  assert.match((await show('huggingface_hub.grant_access')).html, /· Official API reference</);
+  assert.match((await show('torchvision.models.ResNet50_Weights')).html, /· Official API reference</);
+  assert.match((await show('spacy.tokens.Token.ent_kb_id_')).html, /· Official documentation<[^]*Knowledge base ID/);
+  assert.match((await show('PIL.Image.Image.width')).html, /· Official documentation<[^]*Image width, in pixels/);
+  for (const name of ['transformers', 'keras', 'spacy', 'lightning', 'xgboost', 'optuna'])
+    assert.match((await show(name)).html, /· Official documentation</, name);
+  // The website documents these in places that a walk through the package does not reach.
+  for (const name of ['optax.nadamw', 'lightning.pytorch.cli.LightningCLI', 'optuna.logging.set_verbosity', 'statsmodels.regression.linear_model.RegressionResults'])
+    assert.match((await show(name)).html, /· Official API reference</, name);
+});
+
 test('the standard library shows the text and signatures of docs.python.org', async () => {
   const parser = (await show('argparse.ArgumentParser.add_argument')).html;
   assert.match(parser, /· Official documentation<[^]*\[<[^>]*data-param-jump="action"[^]*data-params="action"/);
@@ -329,6 +415,12 @@ test('the standard library shows the text and signatures of docs.python.org', as
   assert.match((await show('builtins.dict')).html, /ref-signature"><code>dict\([^]*\ndict\([^]*iterable[^]*<\/pre>/);
   assert.match((await show('re')).html, /regular expression matching operations/);
   assert.equal(c.names.get('python:json').title, 'json — JSON encoder and decoder');
+  // Methods, constants and modules that have no docstring, or that few programs use.
+  for (const name of ['argparse.ArgumentParser.parse_args', 'os.environ', 'math.pi', 'socket.socket.recv', 'urllib.request.urlopen',
+    'subprocess.Popen.returncode', 'asyncio.AbstractEventLoop.run_forever', 'logging.handlers.RotatingFileHandler'])
+    assert.match((await show(name)).html, /· Official documentation</, name);
+  assert.equal(at('from logging.handlers import RotatingFileHandler as R\nh = R("a")\nh.setLe|vel(1)'), 'logging.FileHandler.setLevel');
+  assert.equal(c.search('add').entries.slice(0, 5).some((e) => e.name.startsWith('ast.')), false);
   assert.match((await show('asyncio.StreamReaderProtocol')).html, /· Built-in documentation</);
   assert.match((await show('enum.StrEnum.center')).html, /· Official documentation<[^]*Return centered in a string/);
 });
