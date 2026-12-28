@@ -26,11 +26,12 @@ AUTODOC = {"autofunction", "autoclass", "automethod", "automodule", "autodata", 
 DECLARATIONS = {"class", "function", "method", "attribute", "data", "exception", "classmethod", "staticmethod",
                 "property", "decorator", "awaitablefunction", "awaitablemethod"}
 DESCRIBED = {"option", "describe", "opcode", "pdbcommand", "monitoring-event", "envvar"}  # No symbols of an API
-DROPPED = {"raw", "contents", "role", "meta", "highlight", "testsetup", "testcleanup", "index", "minigallery",
-           "inheritance-diagram", "only-html", "video", "currentmodule", "module", "plot", "mermaid",
+CARDS = {"customcarditem", "displayitem", "customcalloutitem", "galleryitem"}  # A title, a description and a link
+DROPPED = {"contents", "role", "meta", "highlight", "testsetup", "testcleanup", "index", "minigallery",
+           "inheritance-diagram", "only-html", "video", "currentmodule", "module", "mermaid",
            "tabularcolumns", "default-role", "graphviz", "bibliography", "footbibliography", "doxygengroup",
-           "customcarditem", "displayitem", "youtube", "include-raw", "rst-class", "devices", "properties",
-           "sectionauthor", "moduleauthor", "codeauthor", "program", "audit-event", "audit-event-table", "tagged-block", "customcalloutitem", "galleryitem", "button-ref",
+           "youtube", "include-raw", "rst-class", "devices", "properties",
+           "sectionauthor", "moduleauthor", "codeauthor", "program", "audit-event", "audit-event-table", "tagged-block", "button-ref",
            "templatebasetoctree", "doxygenfunction", "doxygenclass", "doxygenstruct", "betastatus", "autoprogram"}
 LUA = r"""
 local function role(kind, text) return pandoc.RawInline('html', '\u{E004}' .. kind .. '\u{E005}' .. text .. '\u{E006}') end
@@ -195,12 +196,36 @@ def directive(lines, start, column):
         end += 1
     block = textwrap.dedent("\n".join(lines[start:end])).split("\n")
     options = {}
-    while block and re.match(r":[\w-]+:", block[0]):
+    while block and re.match(r":[\w-]+:(?:\s|$)", block[0]):  # Not a role, such as :func:`name`
         name, _, value = block.pop(0)[1:].partition(":")
         options[name] = value.strip()
     while block and not block[0].strip():
         block.pop(0)
     return options, block, end
+
+
+def web_text(body):
+    """Keep the words of raw HTML, without its layout, scripts and embedded players."""
+    text = re.sub(r"<!--.*?-->|<(script|style|svg|iframe|video|head|button|select|canvas)\b.*?</\1\s*>", "", "\n".join(body), flags=re.S | re.I)
+    text = re.sub(r"</?(?!(?:p|ul|ol|li|b|strong|i|em|code|pre|a|h[1-6]|table|thead|tbody|tr|td|th|br|sub|sup|blockquote|dl|dt|dd)\b)"
+                  r"\w[^>]*>", "", text, flags=re.I)
+    text = re.sub(r"<(\w+)\b[^>]*?(\s(?:href=\"https?:[^\"]*\"|colspan=\"?\d+\"?|rowspan=\"?\d+\"?))?[^>]*>", r"<\1\2>", text)
+    words = re.sub(r"<[^>]*>|&\w+;", " ", text)
+    return [line for line in text.split("\n") if line.strip()] if len(re.findall(r"\w{3,}", words)) > 3 else []
+
+
+def card(options):
+    """A card as one line: what it links to, and what that is about."""
+    said = lambda name: " ".join(html.unescape(re.sub(r"<[^>]*>", "", options.get(name, ""))).split())
+    title, about = said("header") or said("title"), said("card_description") or said("description")
+    target = options.get("link") or options.get("button_link") or ""
+    if not title:
+        return []
+    if re.match(r"https?:", target):
+        title = f"`{title.replace('<', '').replace('>', '')} <{target}>`__"
+    elif target:
+        title = ROLE.format("doc", f"{title} <{re.sub(r'[.]html(?=#|$)', '', target)}>")
+    return ["* " + title + (f": {about}" if about else "")]
 
 
 def listed(names, page, weight=3):
@@ -232,6 +257,8 @@ def rst_blocks(lines, page, depth=0):
 def rst_directive(name, argument, options, body, page, depth):
     base = name.split(":")[-1]
     inner = lambda: rst_blocks(body, page, depth + 1)
+    if name == "scipy-optimize:function":
+        return rst_blocks(page.project.solver(options.get("impl", ""), argument).split("\n"), page, depth + 1)
     if base in ("currentmodule", "module", "py-module"):
         page.module = argument
         if page.reference(argument, 3) is None:
@@ -264,7 +291,7 @@ def rst_directive(name, argument, options, body, page, depth):
     if base in DECLARATIONS and argument:
         calls = [argument]
         # Constants and node classes are often listed under each other without any arguments.
-        plain_names = r"|[A-Za-z_][\w.]*$" if page.project.key == "python" and base in ("data", "class", "attribute") else ""
+        plain_names = r"|[A-Za-z_][\w.]*$" if page.project.key in ("python", "numpy") and base in ("data", "class", "attribute") else ""
         while body and re.match(r"[\w.]+\(.*\)|" + re.escape(argument.split("(")[0]) + "$" + plain_names, body[0].strip()):
             calls.append(body.pop(0).strip())  # Other ways to call it
         name = argument.split("(")[0].split(":")[0].removeprefix("async ").strip()
@@ -299,6 +326,11 @@ def rst_directive(name, argument, options, body, page, depth):
         alt = options.get("alt") or " ".join(line.strip() for line in body)[:200]
         made = page.image(argument, alt)
         return ([ROLE.format("image", made)] if made else []) + [""] + (inner() if base == "figure" else [])
+    if base == "csv-table" and options.get("file"):
+        text = page.project.read(posixpath.normpath(posixpath.join(posixpath.dirname(page.source), options["file"])))
+        return [f".. csv-table:: {argument}", *(f"   :{key}: {options[key]}" for key in ("header-rows", "widths")
+                                                if options.get(key)), "",
+                *("   " + line for line in text.lstrip("\ufeff").strip().split("\n"))] if text else []
     if base in ("include", "literalinclude", "includenodoc"):
         text = page.project.read(posixpath.normpath(posixpath.join(posixpath.dirname(page.source), argument)))
         if text is None:
@@ -318,6 +350,14 @@ def rst_directive(name, argument, options, body, page, depth):
             language = options.get("language") or ("python" if argument.endswith(".py") else "text")
             return [f".. code-block:: {language}", ""] + ["   " + line for line in chosen[:400]]
         return rst_blocks(text.split("\n"), page, depth + 1) if argument.endswith((".rst", ".txt", ".inc")) else []
+    if base in CARDS:
+        return card(options)
+    if base == "raw":
+        kept = web_text(body) if argument.strip() == "html" else []
+        return [".. raw:: html", "", *("   " + line for line in kept)] if kept else []
+    if base == "plot":  # The code of a figure
+        shown = [line for line in body if line.strip() and not line.startswith(":")]
+        return [".. code-block:: python", ""] + ["   " + line for line in body] if shown else []
     if base in DROPPED:
         return []
     if base in ADMONITIONS:
@@ -361,19 +401,49 @@ def listed_link(target, kind, page):
     return ["", ROLE.format("ref" if kind == "ref" else "doc", target)] if not re.match(r"https?:", target) else []
 
 
+def substitute(text, page):
+    """Fill in |names|, which a page can define anywhere and which Sphinx knows for every page."""
+    texts = {}
+    for name, value in re.findall(r"^\.\. \|([^|\n]+)\| replace::[ \t]*(.*(?:\n[ \t]+\S.*)*)", text, re.M):
+        texts[name] = " ".join(value.split())
+    page.substitutions = texts = {**getattr(page, "substitutions", {}), **texts}  # Details lack the definitions.
+    version = page.project.version
+    known = {"version": version, "release": version, "today": "", "edit": "",
+             "python_version_literal": f"``Python {version.rpartition('.')[0]}``", **texts}
+    text = re.sub(r"^[ \t]*(?:\*\*|:)Date:?(?:\*\*|:):?[ \t]*\|today\|[ \t]*,?[ \t]*", "", text, flags=re.M)
+    return re.sub(r"(?<!\.\. )(?<![\w`|])\|(\w+)\|(?!\w|`)", lambda m: known.get(m[1], m[0]) if m[1] in known else m[0], text)
+
+
+def to_markdown(text, page, pandoc):
+    return subprocess.run([pandoc, "-f", "rst", "-t", "gfm-tex_math_dollars", "--wrap=none",
+                           "--lua-filter", page.project.lua], input=text, capture_output=True, text=True)
+
+
 def from_rst(text, page, pandoc):
-    text = re.sub(r"^\.\. _([^:\n]+|`[^`\n]+`):[ \t]*$", "", text, flags=re.M)  # Labels were collected before.
+    text = re.sub(r"^[ \t]*\.\. _([^:\n]+|`[^`\n]+`):[ \t]*$", "", text, flags=re.M)  # Labels were collected before.
     # Badges and icons are the usual image substitutions. Pandoc handles the textual ones.
     for name in re.findall(r"^\.\. \|([^|\n]+)\| image::", text, re.M):
         text = re.sub(r"^\.\. \|" + re.escape(name) + r"\| image::.*(?:\n[ \t]+\S.*)*", "", text, flags=re.M)
         text = text.replace(f"|{name}|", "")
+    text = substitute(text, page)
     text = re.sub(r"^[ \t]*\.\. [\w:]+:: (?:.*\\\n)+.*", lambda m: re.sub(r"\s*\\\n\s*", " ", m[0]), text, flags=re.M)
     # Indented doctests would otherwise become quotations.
     def doctest(match):
         before = text[:match.start()].rstrip().rpartition("\n")[2]
         start = match.start(1) - match.start()
-        if before.endswith("::") or re.match(r"\s*(?:\.\. [\w-]+::|:[\w-]+:)", before) or indent_of(before) == len(match[1]) > 0:
+        if re.match(r"\s*(?:\.\. [\w-]+::|:[\w-]+:)", before) or \
+                indent_of(before) == len(match[1]) and before.endswith("::"):
             return match[0]
+        # Text that is already part of a sample, after "::" or a directive for code, stays as it is.
+        column = len(match[1])
+        for line in reversed(text[:match.start()].split("\n")) if column else ():
+            if line.strip() and indent_of(line) < column:
+                column = indent_of(line)
+                directive = re.match(r"\s*\.\. ([\w-]+)::", line)
+                if directive[1] in CODE | {"plot", "math"} if directive else line.rstrip().endswith("::"):
+                    return match[0]
+                if not column:
+                    break
         return match[0][:start] + match[1] + ".. code-block:: python\n\n" + textwrap.indent(match[0][start:], "   ")
     text = re.sub(r"(?:(?<=\n\n)|\A)(?:[ \t]*\n)*([ \t]*)>>> .*(?:\n[ \t]*\S.*)*", doctest, text)
     lines = rst_blocks(text.expandtabs(4).split("\n"), page)
@@ -387,8 +457,11 @@ def from_rst(text, page, pandoc):
         return chr(0xF0000 + len(tokens) - 1).ljust(len(match[0]), "\uf8ff")
     text = re.sub("\ue004[^\ue006]*\ue006", hold, text)
     text = re.sub(r"(?<![`\w]):([A-Za-z][\w:+.-]*):`([^`]+)`", hold, text)
-    result = subprocess.run([pandoc, "-f", "rst", "-t", "gfm-tex_math_dollars", "--wrap=none",
-                             "--lua-filter", page.project.lua], input=text, capture_output=True, text=True)
+    result = to_markdown(text, page, pandoc)
+    if result.returncode:  # Such as __bold__, which is a link without a target
+        result = to_markdown(re.sub(r"(?<=[A-Za-z])__(?=[^\w`]|$)", r"\\_\\_", text, flags=re.M), page, pandoc)
+    if result.returncode:
+        print(f"  {page.project.key}:{page.path}: shown as plain text: {' '.join(result.stderr.split())[:200]}", flush=True)
     made = result.stdout if result.returncode == 0 else html.escape(text, quote=False)
     placeholder = re.compile("([\U000f0000-\U000ffffd])\uf8ff*")
 
@@ -402,6 +475,7 @@ def from_rst(text, page, pandoc):
     made = re.sub(r"^[ \t>]*```.*?^[ \t>]*```", as_code, made, flags=re.S | re.M)
     for _ in range(3):  # One placeholder can sit inside another, such as a link title.
         made = placeholder.sub(restore, made)
+    made = re.sub(r"\[((?:[^\[\]\n\\]|\\.)*)\]\(##SUBST##[^)\n]*\)", r"\1", made)  # Bars that name nothing
     made = re.sub("\ue004image\ue005([^\ue006]*)\ue006", r"\1", made)
     made = re.sub(r"(?<!!)\[([^\[\]\n]+)\]\((?!https?:|mailto:|#|<)([^()\s]+)\)", lambda m: page.link(
         re.sub(r"\.(?:html|ipynb|mdx?|rst)(?=#|$)", "", m[2]), "\ue00a").replace("\ue00a", m[1]), made)
@@ -463,7 +537,7 @@ def myst_directive(name, argument, body, page, pandoc, depth):
     if body and body[0].strip() == "---":
         stop = next((n for n, line in enumerate(body[1:], 1) if line.strip() == "---"), 0)
         body = body[stop + 1:]
-    while body and re.match(r":[\w-]+:", body[0]):
+    while body and re.match(r":[\w-]+:(?:\s|$)", body[0]):
         key, _, value = body.pop(0)[1:].partition(":")
         options[key] = value.strip()
     base = name.split(":")[-1]
@@ -490,6 +564,10 @@ def myst_directive(name, argument, body, page, pandoc, depth):
         text = f".. {name}:: {argument}\n" + "".join(f"   :{k}: {v}\n" for k, v in options.items()) + "\n" + \
             textwrap.indent("\n".join(body), "   ")
         return ["", *from_rst(text, page, pandoc).split("\n"), ""]
+    if base == "raw":
+        return ["", *web_text(body), ""] if argument.strip() == "html" else []
+    if base == "plot":
+        return ["", "```python", *body, "```", ""] if any(line.strip() for line in body) else []
     if base in DROPPED:
         return []
     return ["", *inner(), ""]
@@ -535,7 +613,8 @@ def markdown_inline(text, page):
     if page.project.key != "catboost":  # Its intervals are written as \\(0, 1\\].
         text = re.sub(r"\\\\?\[(.+?)\\\\?\]", lambda m: keep(DISPLAY_MATH.format(m[1].strip())) if "\\" in m[1] or "=" in m[1] else m[0],
                       text, flags=re.S)
-        text = re.sub(r"\\\\?\((.+?)\\\\?\)", lambda m: keep(INLINE_MATH.format(m[1].strip())), text)
+        text = re.sub(r"\\\\?\((.+?)\\\\?\)", lambda m: m[0] if re.fullmatch(r"[a-z]+(?:\.[a-z]+)+", m[1]) else
+                      keep(INLINE_MATH.format(m[1].strip())), text)
     text = re.sub(r"(?<![\\\w$])\$(?=[^\s$\d]|\d+[^\d\s,.]|\d\$)([^$\n]*?[^\s\\$])\$(?![\w$])",
                   lambda m: keep(INLINE_MATH.format(m[1])), text)
     # Images and links
@@ -670,9 +749,17 @@ def structure(text):
 
 # Containers ---------------------------------------------------------------------------------------
 
-def from_notebook(text):
+def from_notebook(text, rst=False):
     book = json.loads(text)
     out = []
+    if rst:  # The seaborn notebooks hold reStructuredText.
+        for cell in book["cells"]:
+            source = "".join(cell["source"])
+            if cell["cell_type"] != "code":
+                out.append(source)
+            elif source.strip() and "hide" not in cell.get("metadata", {}).get("tags", []):
+                out.append(".. code-block:: python\n\n" + textwrap.indent(source, "   "))
+        return "\n\n".join(out)
     for cell in book.get("cells", []):
         source = "".join(cell.get("source", []))
         if cell["cell_type"] == "markdown":
@@ -704,6 +791,8 @@ def from_gallery(text):
         while code and not code[0].strip():
             code.pop(0)
         if any(line.strip() for line in code):
+            last = next((n for n in range(len(out) - 1, -1, -1) if out[n].strip()), 0)
+            out[last] = re.sub(r"(?<=\w)::\s*$", ":", out[last])  # The code is a cell of its own.
             out.extend([".. code-block:: python", "", *("   " + line for line in code), ""])
         code.clear()
     lines = text[head.end():].split("\n")

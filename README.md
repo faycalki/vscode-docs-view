@@ -37,7 +37,7 @@ model.fit(X, y)               # Click fit
 
 ## What is included
 
-The bundled catalog has 103,149 API entries from 45 libraries, and 5,320 pages of official guides, tutorials and hand-written API pages for Python and the AI/ML ones.
+The bundled catalog has 110,298 API entries from 45 libraries, and 7,477 pages of official guides, tutorials and examples.
 
 | Area | Libraries |
 | --- | --- |
@@ -67,7 +67,7 @@ The official text always comes first. The line under the tabs says where a page 
 
 Every page keeps the same reading aids. Click an argument in your code or in the signature to highlight and open its description. Buttons jump to the parameters, return value and examples where a page has them.
 
-NumPy, pandas, SciPy, scikit-learn, Matplotlib and seaborn have their API reference, whose docstrings are the text of their websites, without user guides. The guides leave out release notes, contributor pages and pages for other programming languages.
+The guides leave out release notes, contributor pages and pages for other programming languages. NLTK has its how-to pages only, because the license of its website does not allow changed copies.
 
 The version is shown at the top of each page. Signatures and examples appear where the original package or a bundled syntax card provides them. Lookup is local after installation. Optional indexing imports supported packages in the interpreter you choose.
 
@@ -91,4 +91,4 @@ npm run release:zip
 
 The VSIX is written to the repository root and the complete release kit to `release/`. The [publishing guide](https://github.com/faycalki/vscode-docs-view/blob/master/PUBLISHING.md) covers first-time Marketplace setup and automatic patch releases.
 
-The build expands `reference/bundled.zip` into individually compressed files. The extension reads an index once, then loads documentation bodies on demand. The source [indexer](reference/scripts/build_index.py) lists the covered modules. To update the AI/ML references, change the pinned versions in `scripts/refresh_reference.py` and run it with [uv](https://docs.astral.sh/uv/) installed. If a version changes, run `scripts/documented_names.py` first, so that the names that only the websites list are included. Then set the matching tags in `scripts/refresh_guides.py` and run `uv run scripts/refresh_guides.py` to rebuild the guides. Package licenses are in [reference/licenses](reference/licenses). The original extension is available at [mattbierner/vscode-docs-view](https://github.com/mattbierner/vscode-docs-view).
+The build expands `reference/bundled.zip` into individually compressed files. The extension reads an index once, then loads documentation bodies on demand. The source [indexer](reference/scripts/build_index.py) lists the covered modules. To update the references, change the pinned versions in `scripts/refresh_reference.py` and run it with [uv](https://docs.astral.sh/uv/) installed. If a version changes, run `scripts/documented_names.py` first, so that the names that only the websites list are included. Then set the matching tags in `scripts/refresh_guides.py` and run `uv run scripts/refresh_guides.py` to rebuild the guides. Package licenses are in [reference/licenses](reference/licenses). The original extension is available at [mattbierner/vscode-docs-view](https://github.com/mattbierner/vscode-docs-view).

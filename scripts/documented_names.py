@@ -17,7 +17,7 @@ DIRECTIVE = re.compile(r"\s*(?:\.\. |[`:]{3,}\{)([\w:-]+?)(?:::|\})\s*(.*)$")
 # Written by hand on the website, so that a name without a docstring still has text.
 DESCRIBED = {"function", "method", "class", "attribute", "data", "property", "classmethod", "staticmethod", "exception"}
 SKIP = re.compile(r"\._|^torch\.(?:fx\.experimental\.(?:migrate_gradual_types|unification)|utils\.hipify|ao\.ns|onnx\.ops)\b"
-                  r"|^jax\.extend\.mlir")
+                  r"|^jax\.extend\.mlir|^numpy\.(?:distutils|f2py)|^matplotlib\.(?:sphinxext|testing\.conftest)|\.cython_\w+$|\.test$")
 
 
 def declarations(text, root):
@@ -27,7 +27,7 @@ def declarations(text, root):
 
     def full(name):
         name = name.strip().lstrip("~!.")
-        if name.startswith(root + ".") or name == root:
+        if name.startswith((root + ".", "mpl_toolkits.")) or name == root:
             return name
         return f"{module or root}.{name}"
 
@@ -38,10 +38,12 @@ def declarations(text, root):
         match = DIRECTIVE.match(line)
         if not match:
             continue
+        if match[1].startswith(("c:", "cpp:", "js:")):
+            continue
         kind, argument = match[1].split(":")[-1], match[2].strip()
         if kind in ("currentmodule", "module", "automodule"):
             module = argument.split()[0] if argument else module
-            module = module if module.split(".")[0] == root else f"{root}.{module}" if module else ""
+            module = module if module.split(".")[0] in (root, "mpl_toolkits") else f"{root}.{module}" if module else ""
             if kind == "automodule":
                 yield module, kind
         elif kind == "autosummary":

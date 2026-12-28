@@ -162,7 +162,7 @@ test('the text of the editor stays for the user\'s own code and for unknown libr
     { position: { line: 0, character: 4 }, name: 'f', suffix: 'item', several: false });
 });
 test('offline search, signatures, bodies and environment-independent counts', async () => {
-  assert.equal(c.packs.filter((p) => p.kind !== 'guides').reduce((sum, pack) => sum + pack.count, 0), 103149);
+  assert.equal(c.packs.filter((p) => p.kind !== 'guides').reduce((sum, pack) => sum + pack.count, 0), 110298);
   for (const [query, expected] of [
     ['np.where', 'numpy.where'],
     ['df.groupby', 'pandas.DataFrame.groupby'],
@@ -358,9 +358,9 @@ const show = async (name) => {
 test('every AI and ML library brings its official guides, reachable from the library and back', async () => {
   const libraries = new Set(c.packs.filter((p) => p.kind === 'guides').map((p) => p.library));
   const documented = c.packs.filter((p) => p.kind !== 'guides' && !libraries.has(p.id)).map((p) => p.id);
-  assert.deepEqual(documented.sort(), ['matplotlib', 'numpy', 'pandas', 'scipy', 'seaborn', 'sklearn']);
+  assert.deepEqual(documented, []);
   const guides = c.entries.filter((e) => e.guide);
-  assert.ok(guides.length > 4500, guides.length);
+  assert.ok(guides.length > 7000, guides.length);
   assert.match((await show('torch')).html, /data-ref-open="torch_tutorials:"/);
   const page = await show('torch:notes/autograd');
   assert.equal(page.title, 'Autograd mechanics');
@@ -385,7 +385,10 @@ test('symbols list the guides that explain them and show the official text inste
   assert.match((await show('spacy.schemas.ConfigSchema')).html, /· Built-in documentation</);
   assert.match((await show('torch.nn.Linear')).html, /· Official API reference</);
   assert.equal((await c.related('torch.utils.data')).guides[0].name, 'torch:utils/data');
-  assert.deepEqual(await c.related('numpy.where'), { official: '', guides: [], inherited: [], published: true });
+  const where = await c.related('numpy.where');
+  assert.equal(where.official, '');
+  assert.equal(where.published, true);
+  assert.equal(where.guides[0].name, 'numpy:reference/routines.sort');
   assert.ok((await show('torch.nn.Linear.reset_parameters')).html.includes('used in <code>__init__</code>.'));
 });
 
@@ -404,6 +407,45 @@ test('texts that only name another function are followed by its text, and other 
   // The website documents these in places that a walk through the package does not reach.
   for (const name of ['optax.nadamw', 'lightning.pytorch.cli.LightningCLI', 'optuna.logging.set_verbosity', 'statsmodels.regression.linear_model.RegressionResults'])
     assert.match((await show(name)).html, /· Official API reference</, name);
+});
+
+test('names that the first catalogs lacked have a page', async () => {
+  for (const [name, text] of [
+    ['cv2.COLOR_BGR2GRAY', /RGB\/BGR and grayscale[^]*ColorConversionCodes/],
+    ['scipy.constants.c', /299792458[^]*Speed of light in vacuum/],
+    ['tensorflow.raw_ops.Add', /Returns x \+ y element-wise/],
+    ['nltk.corpus.stopwords', /NLTK/],
+    ['lightning.pytorch.trainer.trainer.Trainer.test', /evaluation epoch over the test set/],
+    ['mpl_toolkits.mplot3d.axes3d.Axes3D.plot_surface', /Create a surface plot/],
+    ['PIL.Image.LANCZOS', /Lanczos filter|LANCZOS/],
+    ['sklearn.impute.IterativeImputer', /Multivariate imputer/],
+    ['pandas.io.formats.style.Styler.format', /Format the text display value/],
+    ['seaborn.barplot', /With long data, assign x and y to group/]
+  ]) assert.match((await show(name)).html.replace(/<[^>]+>/g, ''), text, name);
+  assert.equal(c.search('IterativeImputer').entries[0].name, 'sklearn.impute.IterativeImputer');
+  assert.equal(c.search('split-apply-combine').entries[0].pack.id, 'pandas_guide');
+  assert.match((await show('scipy:reference/optimize.minimize-bfgs')).html, /gtol/);
+  // The plain operations of TensorFlow repeat functions that have friendlier names.
+  assert.ok(!c.search('conv2d').entries.slice(0, 8).some((e) => e.name.includes('raw_ops')));
+});
+
+test('sentences between the examples of a docstring are text with links', async () => {
+  const bars = (await show('seaborn.barplot')).html;
+  assert.match(bars, /<div class="ref-prose">Use <[^>]*data-ref-open="seaborn\.catplot"/);
+  assert.match(bars, /<pre class="ref-example"><code>&gt;&gt;&gt; sns\.barplot/);
+  const e = c.names.get('numpy.where');
+  const html = formatEntry(e, 'Intro.\n\nExamples\n--------\nFirst, print the value:\n\n>>> print(x)\none\n\nTwo\n>>> y\n1', c).html;
+  assert.match(html, /<div class="ref-prose">First, print the value:<\/div><pre class="ref-example"><code>/);
+  assert.match(html, /one\n\nTwo\n/);
+});
+
+test('no guide shows leftovers of its markup', async () => {
+  const left = [];
+  for (const e of c.entries.filter((e) => e.guide && e.doc >= 0)) {
+    const text = (await c.body(e.name)).replace(/```[^]*?```|`[^`\n]*`/g, '');
+    if (/##SUBST##|[\ue000-\uf8ff](?=ref|doc|class)|^\.\. [\w-]+::/m.test(text)) left.push(e.name);
+  }
+  assert.deepEqual(left, []);
 });
 
 test('the standard library shows the text and signatures of docs.python.org', async () => {

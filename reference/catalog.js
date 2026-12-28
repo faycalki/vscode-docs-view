@@ -135,7 +135,8 @@ class Entry {
       .replace(/^pandas\.core\.groupby\.generic\.(dataframegroupby|seriesgroupby)\./, 'pandas.api.typing.$1.');
     this.leaf = this.topic || this.guide ? this.key : this.key.slice(this.key.lastIndexOf('.') + 1);
     this.priority = (POPULAR.has(name) ? 20 : 0) + (this.key.startsWith('builtins.') ? 7 : 0)
-      + (pack.id === 'python' && !COMMON.test(name) ? 0 : WEIGHT[pack.library || pack.id] || 0) - Math.min(6, this.key.split('.').length);
+      + (pack.id === 'python' && !COMMON.test(name) ? 0 : WEIGHT[pack.library || pack.id] || 0) - Math.min(6, this.key.split('.').length)
+      - (name.startsWith('tensorflow.raw_ops.') ? 60 : 0); // The same operations under friendlier names come first.
   }
   // Only searches need these, and cursor lookups should not wait for them.
   get cleanName() { return this.keep('cleanName', words(this.topic ? this.name.slice(8) : this.name)); }
@@ -225,8 +226,10 @@ class Catalog {
   connect() {
     for (let i = 0; i < this.entries.length; i++) {
       const e = this.entries[i];
-      const parent = e.guide ? guideParent(e.name) : e.topic ? null : e.name.slice(0, Math.max(0, e.name.lastIndexOf('.')));
+      let parent = e.guide ? guideParent(e.name) : e.topic ? null : e.name.slice(0, Math.max(0, e.name.lastIndexOf('.')));
       if (!parent) continue;
+      // A class can have a few members listed under another path to it. That path still leads to the class.
+      if (!this.names.has(parent) && this.names.has(this.aliases.get(parent))) parent = this.aliases.get(parent);
       if (!this.names.has(parent)) {
         const kind = e.guide ? 'guide' : /^[A-Z]/.test(parent.slice(parent.lastIndexOf('.') + 1)) ? 'class' : 'module';
         const added = new Entry([parent, '', '', -1, '', null, kind], e.pack);

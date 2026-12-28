@@ -429,6 +429,28 @@ const summarized = (html, catalog) =>
     return text && !catalog.names.get(name).guide ? '<li>' + link + ' <span class="ref-about">' + inline(text) + '</span></li>' : whole;
   });
 
+// Sentences between Python sessions read as text. What a session prints stays with it.
+function examples(text, refer) {
+  const out = [];
+  let code = [];
+  const flush = () => {
+    if (code.length) out.push('<pre class="ref-example"><code>' + markedCode(code.join('\n\n')) + '</code></pre>');
+    code = [];
+  };
+  const parts = text.includes('>>> ') ? text.split(/\n[ \t]*\n/) : [text];
+  for (const part of parts) {
+    const said = parts.length > 1 && !/^\s*(?:>>>|\.\.\.) /m.test(part) && /^(?:[A-Z:`*]|\d+[.)] )[^]*[a-z`)][^]*[.:]\s*$/.test(part) &&
+      (part.match(/(?:^|\s)[a-z]{2,}(?=[\s,.:;]|$)/g) || []).length > 2 && !/\S {3,}\S/.test(part);
+    if (!said) code.push(part);
+    else {
+      flush();
+      out.push(prose(part, refer));
+    }
+  }
+  flush();
+  return out.join('');
+}
+
 // What a reader sees for each section of a docstring.
 function docstringParts(entry, body, refer) {
   return docstringSections(body).map((s) => {
@@ -446,7 +468,7 @@ function docstringParts(entry, body, refer) {
       : isExample(s.title)
         ? /^\s*```/m.test(text)
           ? prose(text, refer)
-          : '<pre class="ref-example"><code>' + markedCode(text) + '</code></pre>'
+          : examples(text, refer)
         : prose(s.lines.join('\n'), refer);
     return { title: s.title, html, open: isParam(s.title) || isExample(s.title) };
   });

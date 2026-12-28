@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from documented_names import declarations, standard_library
@@ -17,7 +18,7 @@ def page(key="torch"):
         key=key, root="torch", modules=["torch.nn"], raw="https://example.org/raw/",
         titles={"notes/cuda": "CUDA semantics"}, labels={"cuda-memory": ("notes/cuda", "Memory management")},
         find=lambda name: name if name in names else None,
-        locate=lambda path: "notes/cuda" if path.startswith("docs/notes/cuda") else None)
+        version="2.16.0", locate=lambda path: "notes/cuda" if path.startswith("docs/notes/cuda") else None)
     return gm.Page(project, "notes/autograd", "docs/notes/autograd.md")
 
 
@@ -48,6 +49,30 @@ class GuideMarkdownTest(unittest.TestCase):
     def test_headings_keep_the_ids_that_links_use(self):
         self.assertIn('## Pipelines <a data-anchor="models"></a>', self.convert('## Pipelines {id="models"}'))
         self.assertIn('## Usage <a data-anchor="use-it"></a>', self.convert("## Usage[[use-it]]"))
+
+    def rst(self, text, key="torch"):
+        """What pandoc receives, which is all of the conversion that this repository does itself."""
+        with patch.object(gm, "to_markdown", lambda text, *_: SimpleNamespace(returncode=0, stdout=text)):
+            return gm.from_rst(text, page(key), "pandoc")
+
+    def test_python_sessions_stay_code(self):
+        self.assertIn(".. code-block:: python\n\n      >>> f(1)\n      2", self.rst("- One\n\n   >>> f(1)\n   2\n"))
+        self.assertIn("  .. code-block:: python\n\n     >>> g()", self.rst("  A paragraph.\n\n  >>> g()\n"))
+        sample = "The class::\n\n    class Dog:\n\n        tricks = []\n\n    >>> Dog().tricks\n    []\n"
+        self.assertNotIn("code-block", self.rst(sample))
+        plot = self.rst(".. code-block:: python\n\n   x = 1\n\n   >>> x\n   1\n")
+        self.assertEqual(plot.count("code-block"), 1)
+
+    def test_names_between_bars_are_filled_in(self):
+        made = self.rst(".. |flag| replace:: Open\n   for reading\n\nPyTorch |version|, |flag|, a |b| c\n")
+        self.assertIn("PyTorch 2.16.0, Open for reading, a |b| c", made)
+        self.assertNotIn("##SUBST##", self.rst("The [\\|the\\|](##SUBST##|the|) word"))
+
+    def test_cards_and_raw_html_keep_their_words(self):
+        cards = self.rst(".. customcarditem::\n   :header: Scale up\n   :card_description: Use more devices.\n   :link: https://example.org\n")
+        self.assertIn("* `Scale up <https://example.org>`__: Use more devices.", cards)
+        self.assertEqual(gm.web_text(["<div class='x'><script>var a;</script>", "<p>Three words here, and more</p></div>"]),
+                         ["<p>Three words here, and more</p>"])
 
     def test_pictures_point_at_the_tagged_repository(self):
         self.assertIn('<img src="https://example.org/raw/docs/notes/plot.png" alt="A plot">', self.convert("![A plot](plot.png)"))
