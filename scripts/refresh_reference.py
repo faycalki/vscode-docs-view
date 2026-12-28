@@ -32,6 +32,10 @@ GROUPS = {
     },
     "tensorflow": {"tensorflow": "tensorflow==2.22.1", "keras": "keras==3.16.0"},
     "jax": {"jax": "jax==0.12.1", "flax": "flax==0.12.12", "optax": "optax==0.2.9"},
+    "science": {
+        "numpy": "numpy==2.3.5", "pandas": "pandas==2.2.3", "sklearn": "scikit-learn==1.8.0", "scipy": "scipy==1.17.0",
+        "seaborn": "seaborn==0.13.2", "matplotlib": "matplotlib==3.10.8",
+    },
     "classical": {
         "xgboost": "xgboost==3.5.0", "lightgbm": "lightgbm==4.7.0", "catboost": "catboost==1.2.10",
         "statsmodels": "statsmodels==0.15.0", "imblearn": "imbalanced-learn==0.14.2",
@@ -41,7 +45,8 @@ GROUPS = {
     },
 }
 # Imported by documented modules, without being documented themselves.
-EXTRAS = {"pytorch": ["sentencepiece", "tensorboard", "onnxscript"]}
+EXTRAS = {"pytorch": ["sentencepiece", "tensorboard", "onnxscript", "jsonargparse[signatures]"],
+          "science": ["jinja2"], "classical": ["dask[dataframe]", "distributed", "optuna-integration"]}
 COLLECT = """
 import importlib.metadata as m, json, re, sys
 found = {}

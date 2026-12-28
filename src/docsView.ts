@@ -376,6 +376,8 @@ export class DocsViewViewProvider implements vscode.WebviewViewProvider {
 			const hovers = await vscode.commands.executeCommand<vscode.Hover[]>('vscode.executeHoverProvider', doc.uri, pos);
 			if (hovers?.length && !token.isCancellationRequested) {
 				hover = await this._renderer.render(doc, hovers);
+				// The editor's text is the last resort, so it waits until no page has been found.
+				if (hover && !page) { await local.catch(() => undefined); }
 				if (hover) { paint(); }
 			}
 		})();

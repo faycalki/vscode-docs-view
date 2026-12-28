@@ -37,7 +37,7 @@ model.fit(X, y)               # Click fit
 
 ## What is included
 
-The bundled catalog has 96,226 API entries from 45 libraries, and 5,310 pages of official guides, tutorials and hand-written API pages for Python and the AI/ML ones.
+The bundled catalog has 110,298 API entries from 45 libraries, and 7,477 pages of official guides, tutorials and examples.
 
 | Area | Libraries |
 | --- | --- |
@@ -62,16 +62,16 @@ The official text always comes first. The line under the tabs says where a page 
 | Label | Source |
 | --- | --- |
 | Official documentation | Text written for the project's website, such as docs.python.org, spaCy, CatBoost, Pillow and the PyTorch module pages. It replaces the docstring. If the website leaves an argument out, a folded section shows what the docstring says about it. |
-| Official API reference | The website builds this page from the docstring, so the two are the same. |
-| Built-in documentation | The website does not cover this name. The page shows the docstring from the package. |
+| Official API reference | The website builds this page from the docstring, so the two are the same. If the text only points at another function, the text of that function follows. |
+| Built-in documentation | The website does not cover this name, so the page shows the docstring from the package as a last resort. These are mostly internal helpers. |
 
 Every page keeps the same reading aids. Click an argument in your code or in the signature to highlight and open its description. Buttons jump to the parameters, return value and examples where a page has them.
 
-NumPy, pandas, SciPy, scikit-learn, Matplotlib and seaborn have their API reference, whose docstrings are the text of their websites, without user guides. The guides leave out release notes, contributor pages and pages for other programming languages.
+The guides leave out release notes, contributor pages and pages for other programming languages. NLTK has its how-to pages only, because the license of its website does not allow changed copies.
 
 The version is shown at the top of each page. Signatures and examples appear where the original package or a bundled syntax card provides them. Lookup is local after installation. Optional indexing imports supported packages in the interpreter you choose.
 
-Cursor lookup follows explicit imports, aliases, direct constructors, and common factories. In Jupyter `.ipynb` notebooks, click a symbol while editing or navigate between code cells. In cell navigation mode the view uses the last caret position for that cell, or the first call or symbol when visiting a cell for the first time. Imports and assignments in preceding Python cells are resolved in document order. Edits or moves to those cells update the reference. You can look things up before running a kernel. For dynamic or ambiguous expressions it asks the editor for a definition or shows the ordinary hover. Search also works when the symbol has not been imported. A saved Obsidian link such as `vscode://faycalki.python-syntax-shelf/search?q=np.where` opens the same search.
+Cursor lookup follows explicit imports, aliases, direct constructors, and common factories. For everything else it asks the editor's Python support, such as Pylance, for the type and opens the page for it. The editor's own hover appears only when no page is found, as for your own functions. In Jupyter `.ipynb` notebooks, click a symbol while editing or navigate between code cells. In cell navigation mode the view uses the last caret position for that cell, or the first call or symbol when visiting a cell for the first time. Imports and assignments in preceding Python cells are resolved in document order. Edits or moves to those cells update the reference. You can look things up before running a kernel. Search also works when the symbol has not been imported. A saved Obsidian link such as `vscode://faycalki.python-syntax-shelf/search?q=np.where` opens the same search.
 
 ## Settings
 
@@ -91,4 +91,4 @@ npm run release:zip
 
 The VSIX is written to the repository root and the complete release kit to `release/`. The [publishing guide](https://github.com/faycalki/vscode-docs-view/blob/master/PUBLISHING.md) covers first-time Marketplace setup and automatic patch releases.
 
-The build expands `reference/bundled.zip` into individually compressed files. The extension reads an index once, then loads documentation bodies on demand. The source [indexer](reference/scripts/build_index.py) lists the covered modules. To update the AI/ML references, change the pinned versions in `scripts/refresh_reference.py` and run it with [uv](https://docs.astral.sh/uv/) installed. Then set the matching tags in `scripts/refresh_guides.py` and run `uv run scripts/refresh_guides.py` to rebuild the guides. Package licenses are in [reference/licenses](reference/licenses). The original extension is available at [mattbierner/vscode-docs-view](https://github.com/mattbierner/vscode-docs-view).
+The build expands `reference/bundled.zip` into individually compressed files. The extension reads an index once, then loads documentation bodies on demand. The source [indexer](reference/scripts/build_index.py) lists the covered modules. To update the references, change the pinned versions in `scripts/refresh_reference.py` and run it with [uv](https://docs.astral.sh/uv/) installed. If a version changes, run `scripts/documented_names.py` first, so that the names that only the websites list are included. Then set the matching tags in `scripts/refresh_guides.py` and run `uv run scripts/refresh_guides.py` to rebuild the guides. Package licenses are in [reference/licenses](reference/licenses). The original extension is available at [mattbierner/vscode-docs-view](https://github.com/mattbierner/vscode-docs-view).

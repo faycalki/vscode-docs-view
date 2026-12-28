@@ -11,24 +11,30 @@ keep their current guides:
     uv run scripts/refresh_guides.py torch keras
 """
 import argparse
+import ast
 from concurrent.futures import ProcessPoolExecutor
 import functools
 import gzip
 import html
 import importlib
+import inspect
+import itertools
 import json
 import os
 import posixpath
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+import warnings
 import zipfile
 
 import pypandoc
 import yaml
 
+from documented_names import documented, standard_library
 import guide_markdown as gm
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,13 +44,24 @@ HF = "docs/source"
 # key: repository, tag (None for the default branch), {folder: section title}, further folders to fetch
 PROJECTS = {
     "python": ("python/cpython", "v3.12.14", {"Doc/library": "", "Doc/tutorial": "Tutorial", "Doc/howto": "How to",
-                                                "Doc/reference": "Language reference"}),
-    "torch": ("pytorch/pytorch", "v2.16.0", {"docs/source": ""}),
+                                                "Doc/reference": "Language reference", "Doc/faq": "FAQ",
+                                                "Doc/using": "Setup and usage"}, ["Doc/includes"]),
+    "numpy": ("numpy/numpy", "v2.3.5", {"doc/source": ""}, ["numpy/random/_examples"]),
+    "pandas": ("pandas-dev/pandas", "v2.2.3", {"doc/source": ""}),
+    "scipy": ("scipy/scipy", "v1.17.0", {"doc/source": ""}, ["scipy/optimize", "scipy/sparse/linalg"]),
+    "sklearn": ("scikit-learn/scikit-learn", "1.8.0", {"doc": "", "examples": "Examples"}),
+    "matplotlib": ("matplotlib/matplotlib", "v3.10.8", {"doc": "", "galleries/tutorials": "Tutorials",
+                                                        "galleries/users_explain": "Using Matplotlib",
+                                                        "galleries/plot_types": "Plot types",
+                                                        "galleries/examples": "Examples"}),
+    "seaborn": ("mwaskom/seaborn", "v0.13.2", {"doc": "", "doc/_tutorial": "Tutorial", "examples": "Examples"}),
+    "torch": ("pytorch/pytorch", "v2.16.0", {"docs/source": ""}, ["test/cpp_extensions/open_registration_extension",
+                                                        "test/distributed/local_tensor_tutorial_examples"]),
     "torch_tutorials": ("pytorch/tutorials", None, {"beginner_source": "Beginner", "intermediate_source": "Intermediate",
                                                   "advanced_source": "Advanced", "recipes_source": "Recipes",
                                                   "unstable_source": "Unstable features"}),
     "torchvision": ("pytorch/vision", "v0.29.2", {"docs/source": "", "gallery": "Examples"}),
-    "torchaudio": ("pytorch/audio", "v2.11.1", {"docs/source": ""}),
+    "torchaudio": ("pytorch/audio", "v2.11.1", {"docs/source": "", "examples/tutorials": "Tutorials"}),
     "lightning": ("Lightning-AI/pytorch-lightning", "2.6.6", {"docs/source-pytorch": "PyTorch Lightning",
                                                              "docs/source-fabric": "Fabric"}),
     "torchmetrics": ("Lightning-AI/torchmetrics", "v1.9.0", {"docs/source": ""}),
@@ -58,9 +75,10 @@ PROJECTS = {
     "diffusers": ("huggingface/diffusers", "v0.43.0", {HF + "/en": ""}),
     "huggingface_hub": ("huggingface/huggingface_hub", "v2.8.0", {HF + "/en": ""}),
     "safetensors": ("huggingface/safetensors", "v0.8.0", {HF: ""}),
-    "evaluate": ("huggingface/evaluate", "v0.4.6", {HF: ""}),
+    "evaluate": ("huggingface/evaluate", "v0.4.6", {HF: "", "metrics": "Metrics", "measurements": "Measurements",
+                                                     "comparisons": "Comparisons"}),
     "trl": ("huggingface/trl", "v1.20.0", {HF: ""}),
-    "sentence_transformers": ("huggingface/sentence-transformers", "v6.3.0", {"docs": ""}),
+    "sentence_transformers": ("huggingface/sentence-transformers", "v6.3.0", {"docs": "", "examples": "Examples"}),
     "tensorflow": ("tensorflow/docs", None, {"site/en/guide": "Guide", "site/en/tutorials": "Tutorials"}),
     "keras": ("keras-team/keras-io", None, {"guides/md": "Guides", "examples": "Examples",
                                           "templates/getting_started": "Getting started", "templates/api": "API"},
@@ -68,11 +86,12 @@ PROJECTS = {
     "jax": ("jax-ml/jax", "jax-v0.12.1", {"docs": ""}),
     "flax": ("google/flax", "v0.12.12", {"docs_nnx": "NNX", "docs": "Linen"}),
     "optax": ("google-deepmind/optax", "v0.2.9", {"docs": "", "examples": "Examples"}),
-    "xgboost": ("dmlc/xgboost", "v3.5.0", {"doc": ""}),
+    "xgboost": ("dmlc/xgboost", "v3.5.0", {"doc": "", "demo/guide-python": "Examples", "demo/dask": "Examples/dask",
+                                           "demo/aft_survival": "Examples/survival"}),
     "lightgbm": ("lightgbm-org/LightGBM", "v4.7.0", {"docs": ""}),
     "catboost": ("catboost/catboost", "v1.2.10", {"catboost/docs/en": ""}),
     "statsmodels": ("statsmodels/statsmodels", "v0.15.0", {"docs/source": "", "examples/notebooks": "Examples"}),
-    "imblearn": ("scikit-learn-contrib/imbalanced-learn", "0.14.2", {"doc": ""}, ["examples"]),
+    "imblearn": ("scikit-learn-contrib/imbalanced-learn", "0.14.2", {"doc": "", "examples": "Examples"}),
     "optuna": ("optuna/optuna", "v5.1.0", {"docs/source": "", "tutorial": "Tutorial"}),
     "shap": ("shap/shap", "v0.54.1", {"docs": "", "notebooks": "Examples"}),
     "umap": ("lmcinnes/umap", "release-0.6.1", {"doc": ""}),
@@ -80,8 +99,12 @@ PROJECTS = {
     "nltk": ("nltk/nltk", "v3.10.4", {"nltk/test": "How to"}),
     "spacy": ("explosion/spaCy", "release-v3.8.21", {"website/docs": ""}),
     "skimage": ("scikit-image/scikit-image", "v0.26.0", {"doc/source": "", "doc/examples": "Examples"}),
-    "cv2": ("opencv/opencv", "5.1.0", {"doc/py_tutorials": "Python tutorials", "doc/tutorials": "Tutorials"},
-            ["samples/python"]),
+    "cv2": ("opencv/opencv", "5.1.0", {"doc/py_tutorials": "Python tutorials", "doc/tutorials": "Tutorials",
+                                       **{f"modules/{name}/doc": "Modules" for name in
+                                          ("core", "dnn", "geometry", "imgproc", "videoio")}},
+            ["samples/python", *(f"modules/{name}/include" for name in (
+                "calib core dnn features flann geometry highgui imgcodecs imgproc objdetect photo ptcloud stereo "
+                "stitching video videoio").split())]),
     "PIL": ("python-pillow/Pillow", "13.0.0", {"docs": ""}),
     "onnx": ("onnx/onnx", "v1.24.0", {"docs": ""}),
     "onnxruntime": ("microsoft/onnxruntime", "gh-pages", {"docs": ""}),
@@ -98,8 +121,20 @@ EXCLUDE = re.compile(
     r"|search|genindex|navigation|\w*generate\w*|cpp_index|internals|pallas|experimental\.pallas.*|js_tutorials"
     r"|unit|developers?_utils|documenting_opencv|migration_guide|.*-Copy\d+|paper_index|modeling_rules)(?:/|\.\w+$)"
     r"|^docs/cpp|^javascript|/java[-_]|_java_|/javascript|java-(?:package|quick)", re.I)
-PLACES = {"PIL": r"^installation/", "onnxruntime": r"^(?:build|install)/",
-          "catboost": r"^(?:installation|_includes)/|/(?:java|r|cli)-"}
+PLACES = {"onnxruntime": r"^build/", "catboost": r"^(?:installation|_includes)/|/(?:java|r|cli)-",
+          "numpy": r"^(?:building|release|reference/(?:c-api|distutils|swig|simd))/|^(?:reference/(?:distutils|swig)|user/c-info)\b",
+          "pandas": r"^(?:development|whatsnew)/|/includes/", "scipy": r"^building/|^(?:tutorial/examples|reference/_)",
+          "sklearn": r"^(?:developers|binder|templates|sphinxext|images|release_highlights)/|_team|^(?:about|governance|make"
+                     r"|presentations|related_projects|roadmap|support|testimonials|min_dep|api_reference)\w*\.|^jupyter",
+          "matplotlib": r"^(?:devel|sphinxext|project|install)/|^api/(?:prev|next)_api_changes|^users/(?:prev|next)_whats_new",
+          "seaborn": r"^(?:_docstrings|tools|sphinxext)/|^citing", "evaluate": r"/app\.py$|^(?:\w+/)*\w+\.py$",
+          "cv2": r"^(?:cuda|hal)\.", "sentence_transformers": r"\.py$", "torchaudio": r"^custom_directives"}
+# Parts of the documentation that the rules above would leave out
+KEEP = {"python": r"^__(?:main|future)__|^_thread", "jax": r"^(?:pallas|jep|internals)/|^\d+/pallas",
+        "huggingface_hub": r"^(?:guides/(?:search|community)|package_reference/community)", "PIL": r"^handbook/security",
+        "nltk": r"^generate", "sentence_transformers": r"^migration_guide|README", "evaluate": r"README",
+        "onnxruntime": r"^execution-providers/plugin-ep-libraries/development", "catboost": r"^installation/python",
+        "matplotlib": r"^api/_enums|unit", "optuna": r"^tutorial/README"}
 
 
 class Index:
@@ -107,10 +142,13 @@ class Index:
 
     def __init__(self, data):
         self.names, self.aliases, self.cache = {}, {}, {}
+        self.silent = set()  # Entries without a docstring
         for file in data.glob("*.index.gz"):
             if "_guide." not in file.name:
                 for row in json.loads(gzip.decompress(file.read_bytes())):
                     self.names[row[0]] = row[7] if len(row) > 7 else ()
+                    if not row[2]:
+                        self.silent.add(row[0])
         for file in data.glob("*.alias.gz"):
             self.aliases.update(json.loads(gzip.decompress(file.read_bytes())))
         for name in list(self.names):
@@ -152,34 +190,47 @@ class Project:
                         "torch_tutorials": ["torch.nn", "torch.nn.functional", "torch.utils.data"],
                         "lightning": ["lightning.pytorch", "lightning.pytorch.callbacks"], "jax": ["jax.numpy", "jax.lax"],
                         "flax": ["flax.nnx", "flax.linen"], "spacy": ["spacy.tokens", "spacy.pipeline", "spacy.matcher"],
+                        "pandas": ["pandas.DataFrame", "pandas.Series"], "seaborn": ["seaborn.objects"],
+                        "matplotlib": ["matplotlib.pyplot", "matplotlib.axes.Axes", "matplotlib.figure.Figure"],
                         "PIL": ["PIL.Image", "PIL.Image.Image"], "statsmodels": ["statsmodels.api"],
                         "keras": ["keras.layers", "tensorflow"], "optuna": ["optuna.samplers", "optuna.trial"]}.get(key, [])
         reference = tag or subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
         self.raw = f"https://raw.githubusercontent.com/{repository}/{reference}/"
         self.web = f"https://github.com/{repository}/blob/{reference}/"
+        self.version = re.sub(r"^\D*", "", tag or "")
         self.files, self.titles, self.labels = {}, {}, {}
         for folder, section in folders.items():
             for file in sorted((checkout / folder).rglob("*")):
                 source = file.relative_to(checkout).as_posix()
                 inside = file.relative_to(checkout / folder).as_posix()
-                if not file.is_file() or file.suffix not in SUFFIXES or EXCLUDE.search(inside) \
-                        or re.search(PLACES.get(key, "$^"), inside) or file.stat().st_size > 12_000_000:
+                kept = re.search(KEEP.get(key, "$^"), inside)
+                if not file.is_file() or file.suffix not in SUFFIXES or file.stat().st_size > 25_000_000 \
+                        or not kept and (EXCLUDE.search(inside) or re.search(PLACES.get(key, "$^"), inside)):
                     continue
                 path = posixpath.splitext(inside)[0]
                 if key == "keras" and folder == "examples":
                     if "/md/" not in inside:
                         continue
                     path = path.replace("/md/", "/")
-                path = re.sub(r"(?:_source|_tutorial)(?=/|$)", "", path)
+                if key != "skimage":
+                    path = re.sub(r"(?:_source|_tutorial)(?=/|$)", "", path)
+                path = path.removesuffix("/README")
                 path = f"{section}/{path}" if section else path.removeprefix("docsgen/source/")
                 # The index of a folder is the page of that folder, and the first one is the project's home page.
                 if path.endswith("index") and (folder_page := re.sub(r"(?:^|/)index$", "", path)) not in self.files:
                     path = folder_page
                 rank = SUFFIXES.index(file.suffix)
+                taken = self.files.get(path)
+                if taken and posixpath.splitext(taken[0])[0].endswith("/index") and not inside.endswith("index" + file.suffix):
+                    self.files[path + "/index"] = self.files.pop(path)  # Both debugging.md and debugging/index.md exist
                 if path not in self.files or rank < self.files[path][1]:
                     self.files[path] = (source, rank)
         self.files = {path: source for path, (source, _) in self.files.items()}
-        self.sources = {posixpath.splitext(source)[0]: path for path, source in self.files.items()}
+        self.made = enumerations(self) if key == "cv2" else {}
+        for path, (source, _) in self.made.items():
+            self.files[path] = source
+        self.sources = {posixpath.splitext(source)[0]: path for path, source in self.files.items()
+                        if path not in self.made}
         self.texts = {}
         for path in list(self.files):
             text = self.load(path)
@@ -199,6 +250,16 @@ class Project:
         except (OSError, UnicodeDecodeError):
             return None
 
+    def solver(self, name, public):
+        """The SciPy website documents the options of each method from the function that implements it."""
+        module, _, function = name.rpartition(".")
+        tree = ast.parse(self.read(module.replace(".", "/") + ".py") or "")
+        found = next((node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == function), None)
+        text = inspect.cleandoc(ast.get_docstring(found) or "") if found else ""
+        text = re.sub(r"(?<![`:\w])`([^`\n]+)`(?![`_])", r"``\1``", text)
+        text = re.sub(r"^-{3,}$", lambda m: "^" * len(m[0]), text, flags=re.M)  # Below the title of the page
+        return f"For :func:`{public}`. {text}" if text else ""
+
     def locate(self, source):
         """Find the page made from a file, given a path with or without its extension."""
         for candidate in (source, posixpath.splitext(source)[0], source + "/index"):
@@ -210,13 +271,13 @@ class Project:
         return self.sources.get(f"{folder}/{posixpath.splitext(source)[0]}")
 
     def load(self, path):
-        text = self.read(self.files[path])
+        text = self.made[path][1] if path in self.made else self.read(self.files[path])
         if text is None:
             return None
-        text = text.replace("\r\n", "\n").lstrip("\ufeff")
+        text = text.replace("\r\n", "\n").lstrip("\ufeff").replace("{{ header }}\n", "")
         if self.files[path].endswith(".ipynb"):
             try:
-                return gm.from_notebook(text)
+                return gm.from_notebook(text, self.key == "seaborn")
             except (ValueError, KeyError):
                 return None
         if self.files[path].endswith(".py"):
@@ -224,7 +285,7 @@ class Project:
         return text
 
     def is_rst(self, path):
-        return self.files[path].endswith((".rst", ".py", ".doctest"))
+        return self.files[path].endswith((".rst", ".py", ".doctest")) or self.key == "seaborn"
 
     def survey(self, path, text):
         """Record the page title and the labels that other pages may link to."""
@@ -240,9 +301,9 @@ class Project:
                 fenced = not fenced
             if fenced:
                 continue
-            label = re.match(r"\s*(?:\.\. _`?([^`:\n]+)`?:\s*$|\(([\w.:-]+)\)=\s*$)", line)
+            label = re.match(r"\s*(?:\.\. _`?([^`:\n]+)`?:\s*$|\(([\w.:-]+)\)=\s*$|@anchor\s+(\w+)\s*$)", line)
             if label:
-                pending.append((label[1] or label[2]).strip())
+                pending.append((label[1] or label[2] or label[3]).strip())
                 continue
             heading = re.match(r"#{1,5}\s+(.+?)\s*$", line) if not self.is_rst(path) else None
             if not heading and n + 1 < len(lines) and line.strip() and not line.startswith((" ", "..", "|", "-")) \
@@ -286,12 +347,14 @@ def doxygen(text, page):
             source = parts[1].split("\n", 1)[-1].rsplit("\n", 1)[0] if len(parts) > 2 else ""
         return f"\n```python\n{source.strip(chr(10))}\n```\n" if source.strip() else ""
     text = re.sub(r"@add_toggle_(?:cpp|java)\b.*?@end_toggle", "", text, flags=re.S)
+    text = re.sub(r"\s*[@\\]cite\s+\w+(?:\s*,\s*[@\\]cite\s+\w+)*", "", text)
+    text = re.sub(r"^[ \t]*@anchor[ \t]+\w+[ \t]*$|^@todo\b.*$", "", text, flags=re.M)
     text = re.sub(r"@add_toggle_python|@end_toggle|@tableofcontents|@cond.*|@endcond|@parblock|@endparblock", "", text)
     text = re.sub(r"@code\{?\.?(\w*)\}?", lambda m: "```" + (m[1].replace("py", "python") if m[1] == "py" else m[1]), text)
     text = text.replace("@endcode", "```")
     text = re.sub(r"[@\\](?:include|snippet(?:lineno)?)\s+(\S+)[ \t]*(.*)", snippet, text)
     text = re.sub(r"^[ \t]*-#", "1.", text, flags=re.M)
-    text = re.sub(r"@note\s*", "\n> **Note** ", text)
+    text = re.sub(r"[@\\]note\s+", "\n> **Note** ", text)
     text = re.sub(r"@(?:sa|see)\s*", "\nSee also: ", text)
     text = re.sub(r"@(?:youtube)\{([\w-]+)\}", r"[Watch the video](https://www.youtube.com/watch?v=\1)", text)
     text = re.sub(r"[@\\]ref\s+([\w:.]+)(?:\s+\"([^\"]+)\")?",
@@ -300,6 +363,49 @@ def doxygen(text, page):
     text = re.sub(r"[@\\]subpage\s+([\w:.]+)", lambda m: page.label(m[1]), text)
     text = re.sub(r"\*\*cv\.(\w+)\(\)\*\*", lambda m: page.symbol("cv2." + m[1], f"cv.{m[1]}()"), text)
     return re.sub(r"@(?:prev_tutorial|next_tutorial)\{[^}]*\}|@(?:b|c|p|e|anchor)\s+|@authors?.*|@date.*", "", text)
+
+
+def enumerations(project):
+    """The OpenCV website lists the constants of each enumeration, which come from the C++ headers."""
+    pages, project.constants = {}, {}
+    for file in sorted((project.checkout / "modules").rglob("*.hpp")):
+        text = file.read_text(encoding="utf-8", errors="replace")
+        source = file.relative_to(project.checkout).as_posix()
+
+        def clean(words):
+            words = re.sub(r"^[ \t]*(?://!<?|/\*\*<?|\*(?!\*|/))[ \t]?|\*+/", "", words, flags=re.M)
+            return re.sub(r"[@\\]brief\s+|[@\\](?:ingroup|addtogroup|anchor) \S+|!\[[^\]]*\]\([^)]*\)", "", words).strip()
+        for match in re.finditer(r"^[ \t]*enum\b(?:\s+(?:struct|class))?\s*(\w*)[^{;()]*\{(.*?)\}\s*\w*\s*;", text, re.M | re.S):
+            above = text[:match.start()].rstrip()
+            lead = above[above.rfind("/**"):] if above.endswith("*/") else "\n".join(
+                itertools.takewhile(lambda line: re.match(r"\s*//!", line), above.split("\n")[::-1]))
+            if not above.endswith("*/"):
+                lead = "\n".join(lead.split("\n")[::-1])
+            owner = re.findall(r"^\s*(?:class|struct)\s+(?:CV_\w+\s+)*(\w+)[^;{]*\{", text[:match.start()], re.M)
+            rows, before = [], ""
+            for line in re.split(r"\n", re.sub(r"/\*\*.*?\*/", lambda m: m[0].replace("\n", "\ue00b"), match[2], flags=re.S)):
+                named = re.match(r"\s*((?:/\*\*.*?\*/\s*)?)([A-Z]\w*)\s*(?:=\s*([^,/]+?))?\s*(?:,|$|(?=/))\s*(.*)$", line)
+                more = re.match(r"\s*(//!<?.*|/\*\*.*)$", line)
+                if named:
+                    names = [f"cv2.{named[2]}", *(f"cv2.{part}_{named[2]}" for part in owner[::-1][:3]),
+                             *(f"cv2.{re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '_', part).upper()}_{named[2]}" for part in owner[::-1][:3])]
+                    found = next((name for name in names if name in project.index.names), None)
+                    rows.append([found, named[2], clean((before + "\n" + named[1] + "\n" + named[4]).replace("\ue00b", "\n"))])
+                    before = ""
+                elif more and rows and more[1].startswith("//!<"):
+                    rows[-1][2] += "\n" + clean(more[1])
+                elif more:
+                    before += "\n" + more[1]
+            rows = [row for row in rows if row[0]]
+            if not rows:
+                continue
+            title = match[1] or f"{rows[0][0].removeprefix('cv2.')} and related constants"
+            path, about = "Enumerations/" + re.sub(r"\W+", "-", title), clean(lead)
+            listing = "\n".join(f"- [`{name}`] " + " ".join(words.split()) for name, _, words in rows)
+            pages.setdefault(path, (source, f"# {title}\n\n{about}\n\n## Values\n\n{listing}\n"))
+            for name, _, words in rows:
+                project.constants.setdefault(name, (path, title, words, about))
+    return pages
 
 
 def catboost_variables(text, project):
@@ -362,6 +468,8 @@ def prepare(text, page):
     if key == "cv2":
         return doxygen(text, page)
     if key == "catboost":
+        # Rows without the bar in front only count as a table when every row has it.
+        text = re.sub(r"^(?:\|.*|-{3,}\|[-|: ]*|\[.*\|)$", lambda m: m[0] if m[0][0] == "|" else "|" + m[0], text, flags=re.M)
         return catboost(text, page)
     if key == "onnxruntime":
         text = re.sub(r"\{%\s*(?:end)?raw\s*%\}", "", text)
@@ -391,6 +499,12 @@ def spacy_details(text, page):
             page.mention(found, 3)
         if found and "__" not in name and len(parts[n + 1].strip()) > 40:
             page.details[found] = ("", parts[n + 1].strip())
+        if owner and re.match(r"#+ Attributes\b", parts[n]):
+            # Attributes share a table on the page about their class.
+            for attribute, about in re.findall(r"^\|\s*`(\w+)`[^|]*\|\s*(.+?)\s*\|\s*$", parts[n + 1], re.M):
+                found = page.project.find(f"{owner}.{attribute}")
+                if found:
+                    page.details.setdefault(found, ("", about.replace("\\|", "|")))
 
 
 def catboost_symbol(page):
@@ -431,8 +545,13 @@ def with_training_parameters(text, project, pandoc):
 def convert(project, path):
     page = gm.Page(project, path, project.files[path])
     text = project.texts[path]
+    for name, (place, title, words, about) in getattr(project, "constants", {}).items():
+        if place == path:
+            page.mention(name, 3)
+            page.details[name] = ("", f"{doxygen(words, page)}\n\nOne of the values of [{title}](\ue00c{path}).\n\n{doxygen(about, page)}")
     pandoc = pypandoc.get_pandoc_path()
     if project.is_rst(path):
+        text = re.sub(r"^:(?:html_theme[\w.]*|notoc|orphan|nosearch|tocdepth|hidetoc|sd_hide_title|no-search):.*\n", "", text, flags=re.M)
         made = gm.from_rst(text, page, pandoc)
     else:
         text = prepare(text, page)
@@ -454,8 +573,9 @@ def convert(project, path):
     gm.code_mentions(made, page)
     details = {}
     for name, (call, body) in page.details.items():
-        body = gm.from_rst(body, page, pandoc) if project.is_rst(path) or not project.key == "spacy" else \
+        body = gm.from_rst(body, page, pandoc) if project.is_rst(path) or project.key not in ("spacy", "cv2") else \
             gm.markdown_blocks(body, page, pandoc)
+        body = re.sub(r"\[([^\]]*)\]\(\ue00c([^)]*)\)", rf'<a href="doc:{project.key}:\2">\1</a>', body)
         details[name] = gm.structure(body)
     if project.key == "catboost" and "python-reference" in path:
         found = catboost_symbol(page)
@@ -513,7 +633,7 @@ NodeArg backend.is_compatible backend.prepare backend.run backend.supports_devic
 
 def generated_pages(key, checkout):
     """Name the API pages that a website builds with a script of its own rather than with Sphinx."""
-    if key in ("tensorflow", "nltk", "skimage", "cv2"):
+    if key in ("tensorflow", "nltk", "skimage", "cv2", "numpy", "pandas", "scipy", "matplotlib", "seaborn"):
         return ["*"]  # Everything that is public
     if key == "einops":
         names = re.findall(r"api/(\w+)\.md", (checkout / "mkdocs.yml").read_text(encoding="utf-8"))
@@ -521,9 +641,28 @@ def generated_pages(key, checkout):
     if key == "onnxruntime":
         # The list is docs/python/api_summary.rst on the main branch, which the website's branch does not hold.
         return ["onnxruntime." + name for name in ONNXRUNTIME_API.split()]
+    if key == "sklearn":
+        listing = ast.parse((checkout / "doc" / "api_reference.py").read_text(encoding="utf-8"))
+        names = []
+        for part in ast.walk(listing):
+            if isinstance(part, ast.Dict):
+                for module, about in zip(part.keys, part.values):
+                    if isinstance(module, ast.Constant) and str(module.value).startswith("sklearn") and isinstance(about, ast.Dict):
+                        for sections in ast.walk(about):
+                            if isinstance(sections, ast.Dict):
+                                for title, items in zip(sections.keys, sections.values):
+                                    if isinstance(title, ast.Constant) and title.value == "autosummary" and isinstance(items, ast.List):
+                                        names += [f"{module.value}.{item.value}" for item in items.elts if isinstance(item, ast.Constant)]
+        return names
     if key == "keras":
         return re.findall(r"\"(keras\.[\w.]+)\"", (checkout / "scripts" / "api_master.py").read_text(encoding="utf-8"))
     return ()
+
+
+def published_names(key, checkout, index):
+    """The entries that the website documents, including on pages that the guides leave out."""
+    names = {*generated_pages(key, checkout), *documented(key, checkout)}
+    return {"*"} if "*" in names else {found for name in names if (found := index.find(name))}
 
 
 def standard_library_members(names, documented):
@@ -553,9 +692,104 @@ def standard_library_members(names, documented):
             break
 
 
+def complete_standard_library(data, checkout):
+    """Give an entry to every name in Python's library reference. The index already has the most common modules."""
+    sys.path.insert(0, str(ROOT / "reference" / "scripts"))
+    import build_index
+    rows = json.loads(gzip.decompress((data / "python.index.gz").read_bytes()))
+    known = {row[0] for row in rows}
+    names = {name: kind for name, kind in standard_library(checkout).items() if name not in known}
+    fresh = build_index.Pack("python", {})
+    warnings.simplefilter("ignore")
+    modules = {name.rpartition(".")[0] for name, kind in names.items() if kind not in ("method", "attribute")}
+    for name in sorted(modules - known):
+        try:
+            fresh.add(name, name, build_index.doctext(importlib.import_module(name)), kind="module", bare=True)
+        except Exception:
+            fresh.add(name, name, "", kind="module", bare=True)  # Windows only, or not installed here
+    for name, kind in sorted(names.items()):
+        try:
+            value = build_index.locate(name)
+        except Exception:
+            value = None
+        plain = value is None or kind in ("constant", "attribute") and not inspect.isdatadescriptor(value)
+        if plain:
+            fresh.add(name, build_index.call_name(name), "", kind=kind, bare=True)
+        else:
+            fresh.add_obj(name, value, kind, bare=True)
+        if name not in fresh.rows:
+            fresh.add(name, build_index.call_name(name), "", kind=kind, bare=True)
+        if kind == "class" and isinstance(value, type):
+            bases = [f"{base.__module__.lstrip('_')}.{base.__qualname__}" for base in value.__mro__[1:] if base is not object]
+            bases = [base for base in bases if base in known or base in names]
+            if bases:
+                fresh.rows[name].append(bases)
+    if not fresh.rows:
+        return 0
+    count = json.loads((data / "catalog.json").read_text(encoding="utf-8"))
+    chunk = next(item["chunk"] for item in count["packs"] if item["id"] == "python")
+    bodies = []
+    for n in range(len(list(data.glob("python.doc.*.gz")))):
+        bodies += json.loads(gzip.decompress((data / f"python.doc.{n}.gz").read_bytes()))
+    for row in fresh.rows.values():
+        row[3] += len(bodies)
+    bodies += list(fresh.docs)
+    rows = sorted(rows + list(fresh.rows.values()), key=lambda row: row[0].lower())
+    (data / "python.index.gz").write_bytes(pack(rows))
+    for n in range(0, len(bodies), chunk):
+        (data / f"python.doc.{n // chunk}.gz").write_bytes(pack(bodies[n:n + chunk]))
+    print(f"Python: {len(fresh.rows)} more entries", flush=True)
+    return len(rows)
+
+
+def seaborn_examples(data, checkout):
+    """The seaborn website shows a notebook of examples for each function, which the docstring only names."""
+    rows = {row[0]: row for row in json.loads(gzip.decompress((data / "seaborn.index.gz").read_bytes()))}
+    chunk = next(item["chunk"] for item in json.loads((data / "catalog.json").read_text(encoding="utf-8"))["packs"] if item["id"] == "seaborn")
+    parts = {}
+    for file in sorted((checkout / "doc" / "_docstrings").glob("*.ipynb")):
+        row = rows.get("seaborn." + file.stem)
+        if not row:
+            continue
+        part = row[3] // chunk
+        parts.setdefault(part, json.loads(gzip.decompress((data / f"seaborn.doc.{part}.gz").read_bytes())))
+        lines = []
+        for cell in json.loads(file.read_text(encoding="utf-8"))["cells"]:
+            source = "".join(cell["source"]).strip()
+            if source and "hide" not in cell.get("metadata", {}).get("tags", []):
+                lines += [">>> " + line if not line.startswith((" ", ")")) else "... " + line for line in source.split("\n") if line.strip()] \
+                    if cell["cell_type"] == "code" else [source]
+                lines.append("")
+        body = parts[part][row[3] % chunk]
+        parts[part][row[3] % chunk] = re.sub(r"^\.\. include:: \S*docstrings/\S+$", lambda m: "\n".join(lines).strip(), body, flags=re.M)
+    for part, bodies in parts.items():
+        (data / f"seaborn.doc.{part}.gz").write_bytes(pack(bodies))
+
+
 def pack(value):
     raw = json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode()
     return gzip.compress(raw, compresslevel=9, mtime=0)
+
+
+def same_text(names, published, spots, data, key):
+    """Extend what the website says to the other names of the same function, such as optax.huber_loss."""
+    rows = json.loads(gzip.decompress((data / f"{key}.index.gz").read_bytes()))
+    twins = {}
+    for row in rows:
+        if row[2] and row[6] in ("function", "class", "callable", "method"):
+            twins.setdefault((row[0].rpartition(".")[2], row[3]), []).append(row[0])
+    for group in twins.values():
+        shown = next((name for name in group if name in spots), None)
+        if shown:
+            for name in group:
+                spots.setdefault(name, spots[shown])
+        elif any(name in published or name.rpartition(".")[0] in published for name in group):
+            published |= set(group)
+    if key == "torchvision":
+        # The page of a model also has the weights that it can load.
+        models = {name.rpartition(".")[2].lower() for name in published if ".models." in name}
+        published |= {name for name in names if name.endswith("_Weights")
+                      and name.rpartition(".")[2][:-len("_Weights")].lower() in models}
 
 
 def write(key, results, data, label, version, also_published=()):
@@ -570,7 +804,7 @@ def write(key, results, data, label, version, also_published=()):
     for path, body, summary, mentioned, detailed, shown, called in pages:
         published |= {name for name in shown if name.split(".")[0] == key.partition("_tutorials")[0]}
         words = len(plain(re.sub(r"<a .*?</a>|^#.*$|!?\[[^\]]*\]\([^)]*\)|<img[^>]*>", "", body, flags=re.M)))
-        if words < 80 and body.count("<a href=") < 4 or words < 400 and re.search(
+        if words < 25 and body.count("<a href=") < 3 or words < 400 and re.search(
                 r"(?:has been|was|is) (?:moved|deprecated|removed|deleted)|redirect", body):
             continue
         source = path if path in files else path.rpartition("/")[0]
@@ -595,6 +829,9 @@ def write(key, results, data, label, version, also_published=()):
         for symbol, source in list(standard_library_members(names, spots)):
             spots[symbol] = spots[source]
             calls[symbol] = calls.get(source, [])
+    if "_tutorials" not in key and "*" not in published:
+        names = [row[0] for row in json.loads(gzip.decompress((data / f"{key}.index.gz").read_bytes()))]
+        same_text(names, published, spots, data, key)
     (data / f"{name}.index.gz").write_bytes(pack(rows))
     (data / f"{name}.links.gz").write_bytes(pack({"mentions": places, "details": spots, "published": sorted(published),
                                                       "calls": {name: found for name, found in sorted(calls.items()) if found}}))
@@ -627,8 +864,12 @@ def main():
             fetch(key, checkouts / key)
             if key in LABELS:  # The other licenses come with the packages.
                 shutil.copy(checkouts / key / "LICENSE", ROOT / "reference" / "licenses" / f"{key}.txt")
+        if "python" in keys:
+            packs["python"]["count"] = complete_standard_library(data, checkouts / "python") or packs["python"]["count"]
+        if "seaborn" in keys:
+            seaborn_examples(data, checkouts / "seaborn")
         with ProcessPoolExecutor(4) as pool:
-            shares = {key: 4 if key in ("torch", "torch_tutorials", "transformers", "lightning", "statsmodels", "jax",
+            shares = {key: 4 if key in ("torch", "torch_tutorials", "transformers", "lightning", "scipy", "sklearn", "matplotlib", "statsmodels", "jax",
                                         "torchmetrics", "PIL", "cv2", "skimage", "catboost", "flax", "python") else 1 for key in keys}
             jobs = {key: [pool.submit(worker, key, str(checkouts / key), str(data), str(lua), n, shares[key])
                           for n in range(shares[key])] for key in keys}
@@ -638,7 +879,7 @@ def main():
             tag = PROJECTS[key][1]
             label = LABELS.get(key, base["label"])
             packs[key + "_guide"] = write(key, results, data, label, base["version"] if tag and key != "onnxruntime" else "",
-                                          generated_pages(key, checkouts / key))
+                                          published_names(key, checkouts / key, Index(data)))
         manifest["packs"] = list(packs.values())
         (data / "catalog.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         temporary_archive = ARCHIVE.with_suffix(".tmp")

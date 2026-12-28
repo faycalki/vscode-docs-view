@@ -1,14 +1,8 @@
 'use strict';
 const vscode = require('vscode');
 const { createEnvironment } = require('./environment');
-const {
-  analyze,
-  resolve,
-  symbolAt,
-  fromDefinition,
-  keywordCall,
-  cellStart
-} = require('./python-symbols');
+const { analyze, resolve, keywordCall, cellStart } = require('./python-symbols');
+const { fromEditor } = require('./editor-symbols');
 const { seedAt } = require('./catalog');
 
 const { formatEntry } = require('./format');
@@ -41,6 +35,48 @@ function previousCells(doc) {
     )
     .map((cell) => cell.document);
 }
+// What the Python support of the editor knows about a document, in the form that fromEditor reads.
+const sources = new Map();
+function editorKnowledge(doc) {
+  const commands = { definition: 'vscode.executeDefinitionProvider', type: 'vscode.executeTypeDefinitionProvider' };
+  const at = ({ line, character }) => new vscode.Position(line, character);
+  return {
+    async places(kind, position) {
+      const found = await vscode.commands.executeCommand(commands[kind], doc.uri, at(position));
+      return (found || []).map((place) => {
+        const uri = place.targetUri || place.uri;
+        return { uri, path: uri.path, line: (place.targetSelectionRange || place.targetRange || place.range).start.line };
+      });
+    },
+    async hover(position) {
+      const hovers = await vscode.commands.executeCommand('vscode.executeHoverProvider', doc.uri, at(position));
+      return (hovers || [])
+        .flatMap((hover) => hover.contents)
+        .map((content) => (typeof content === 'string' ? content : content.value))
+        .join('\n---\n');
+    },
+    async read({ uri }) {
+      const key = uri.toString();
+      const open = vscode.workspace.textDocuments.find((other) => other.uri.toString() === key);
+      if (open) return open.getText().split(/\r?\n/);
+      if (!sources.has(key)) {
+        if (sources.size >= 12) sources.delete(sources.keys().next().value);
+        // A definition can point at a place that is not a file. Its page is then found by name alone.
+        const text = Promise.resolve(vscode.workspace.fs.readFile(uri)).then(
+          (bytes) => Buffer.from(bytes).toString('utf8').split(/\r?\n/),
+          () => []
+        );
+        sources.set(key, text);
+      }
+      return sources.get(key);
+    }
+  };
+}
+
+// Whether a page describes an attribute that has no page of its own.
+const describes = (html, name) =>
+  new RegExp('data-params="(?:[^"]* )?' + name + '[ "]|<strong><code>' + name + '\\b').test(html);
+
 function createReference(context, changed, targetEditor) {
   let rendered = new Map(),
     picker;
@@ -70,24 +106,19 @@ function createReference(context, changed, targetEditor) {
     const lines = analyze(doc).lines;
     const call = keywordCall(lines, pos);
     const lookup = call ? new vscode.Position(call.position.line, call.position.character) : pos;
-    const target = symbolAt(lines[lookup.line] || '', lookup.character);
-    if (!target || token.isCancellationRequested) return null;
     const c = await env.catalog();
     if (token.isCancellationRequested) return null;
-    let entry = resolve(doc, lookup, c, previousCells(doc));
-    if (!entry) {
-      const locations = await vscode.commands.executeCommand(
-        'vscode.executeDefinitionProvider',
-        doc.uri,
-        lookup
-      );
-      if (token.isCancellationRequested || locations?.length !== 1) return null;
-      const uri = locations[0].targetUri || locations[0].uri;
-      if (uri) entry = fromDefinition(uri.path, target.leaf, c);
-    }
-    if (!entry || token.isCancellationRequested) return null;
-    const page = await render(c, entry);
-    return call ? { ...page, parameter: call.parameter } : page;
+    const previous = previousCells(doc);
+    const entry = resolve(doc, lookup, c, previous);
+    // The editor knows the types of values that a look at the text cannot tell.
+    const found = entry
+      ? { entry }
+      : await fromEditor({ doc, pos: lookup, catalog: c, previous, editor: editorKnowledge(doc) });
+    if (!found || token.isCancellationRequested) return null;
+    const page = await render(c, found.entry);
+    if (found.within && !describes(page.html, found.parameter)) return null;
+    const parameter = call?.parameter ?? found.parameter;
+    return parameter ? { ...page, parameter } : page;
   }
   async function search(show, explicit) {
     const editor = targetEditor();

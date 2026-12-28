@@ -80,6 +80,15 @@
       reveal(row, focus);
       return;
     }
+    // Pages about modules and classes also describe members that have no page of their own.
+    const member = [...main.querySelectorAll('.ref-markdown strong > code')].find((el) => el.textContent.split('(')[0] === name);
+    if (member) {
+      const title = member.closest('p') || member;
+      title.classList.add('ref-active-param');
+      reveal(title, false);
+      title.scrollIntoView({ block: 'start' });
+      return;
+    }
     // The paragraph that opens with the name usually explains it.
     const mentions = named.filter((el) => el.dataset.paramMention).map((el) => ({ el, text: el.closest('p, li, .ref-prose') }));
     const best = mentions.find(({ text }) => text?.textContent.trimStart().startsWith(name)) || mentions[0];
